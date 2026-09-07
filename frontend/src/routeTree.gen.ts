@@ -13,6 +13,7 @@ import { Route as AuthedRouteRouteImport } from './routes/_authed/route'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AuthedIndexRouteImport } from './routes/_authed/index'
 import { Route as AuthedIrrSheetRouteImport } from './routes/_authed/irr-sheet'
+import { Route as AuthedRemindersRouteImport } from './routes/_authed/reminders'
 import { Route as AuthedReportsRouteImport } from './routes/_authed/reports'
 import { Route as AuthedTeamRouteImport } from './routes/_authed/team'
 import { Route as AuthedTransactionsRouteImport } from './routes/_authed/transactions'
@@ -46,6 +47,11 @@ const AuthedIndexRoute = AuthedIndexRouteImport.update({
 const AuthedIrrSheetRoute = AuthedIrrSheetRouteImport.update({
   id: '/irr-sheet',
   path: '/irr-sheet',
+  getParentRoute: () => AuthedRouteRoute,
+} as any)
+const AuthedRemindersRoute = AuthedRemindersRouteImport.update({
+  id: '/reminders',
+  path: '/reminders',
   getParentRoute: () => AuthedRouteRoute,
 } as any)
 const AuthedReportsRoute = AuthedReportsRouteImport.update({
@@ -134,6 +140,7 @@ export interface FileRoutesByFullPath {
   '/': typeof AuthedIndexRoute
   '/login': typeof LoginRoute
   '/irr-sheet': typeof AuthedIrrSheetRoute
+  '/reminders': typeof AuthedRemindersRoute
   '/reports': typeof AuthedReportsRoute
   '/team': typeof AuthedTeamRoute
   '/transactions': typeof AuthedTransactionsRoute
@@ -153,6 +160,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/irr-sheet': typeof AuthedIrrSheetRoute
+  '/reminders': typeof AuthedRemindersRoute
   '/reports': typeof AuthedReportsRoute
   '/team': typeof AuthedTeamRoute
   '/transactions': typeof AuthedTransactionsRoute
@@ -175,6 +183,7 @@ export interface FileRoutesById {
   '/_authed': typeof AuthedRouteRouteWithChildren
   '/login': typeof LoginRoute
   '/_authed/irr-sheet': typeof AuthedIrrSheetRoute
+  '/_authed/reminders': typeof AuthedRemindersRoute
   '/_authed/reports': typeof AuthedReportsRoute
   '/_authed/team': typeof AuthedTeamRoute
   '/_authed/transactions': typeof AuthedTransactionsRoute
@@ -198,6 +207,7 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/irr-sheet'
+    | '/reminders'
     | '/reports'
     | '/team'
     | '/transactions'
@@ -217,6 +227,7 @@ export interface FileRouteTypes {
   to:
     | '/login'
     | '/irr-sheet'
+    | '/reminders'
     | '/reports'
     | '/team'
     | '/transactions'
@@ -238,6 +249,7 @@ export interface FileRouteTypes {
     | '/_authed'
     | '/login'
     | '/_authed/irr-sheet'
+    | '/_authed/reminders'
     | '/_authed/reports'
     | '/_authed/team'
     | '/_authed/transactions'
@@ -289,6 +301,13 @@ declare module '@tanstack/react-router' {
       path: '/irr-sheet'
       fullPath: '/irr-sheet'
       preLoaderRoute: typeof AuthedIrrSheetRouteImport
+      parentRoute: typeof AuthedRouteRoute
+    }
+    '/_authed/reminders': {
+      id: '/_authed/reminders'
+      path: '/reminders'
+      fullPath: '/reminders'
+      preLoaderRoute: typeof AuthedRemindersRouteImport
       parentRoute: typeof AuthedRouteRoute
     }
     '/_authed/reports': {
@@ -401,6 +420,7 @@ declare module '@tanstack/react-router' {
 
 interface AuthedRouteRouteChildren {
   AuthedIrrSheetRoute: typeof AuthedIrrSheetRoute
+  AuthedRemindersRoute: typeof AuthedRemindersRoute
   AuthedReportsRoute: typeof AuthedReportsRoute
   AuthedTeamRoute: typeof AuthedTeamRoute
   AuthedTransactionsRoute: typeof AuthedTransactionsRoute
@@ -421,6 +441,7 @@ interface AuthedRouteRouteChildren {
 
 const AuthedRouteRouteChildren: AuthedRouteRouteChildren = {
   AuthedIrrSheetRoute: AuthedIrrSheetRoute,
+  AuthedRemindersRoute: AuthedRemindersRoute,
   AuthedReportsRoute: AuthedReportsRoute,
   AuthedTeamRoute: AuthedTeamRoute,
   AuthedTransactionsRoute: AuthedTransactionsRoute,
