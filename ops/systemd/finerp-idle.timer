@@ -1,12 +1,12 @@
-# Every 2 minutes, from 2 minutes after boot. Not Persistent: a missed check
+# Every minute, from 1 minute after boot. Not Persistent: a missed check
 # while the server was off means nothing.
 [Unit]
-Description=FinERP idle shutdown check every 2 minutes
+Description=FinERP idle shutdown check every minute
 
 [Timer]
-OnBootSec=2min
-OnUnitActiveSec=2min
-AccuracySec=30s
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=10s
 
 [Install]
 WantedBy=timers.target
