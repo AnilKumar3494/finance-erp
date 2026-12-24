@@ -1113,6 +1113,7 @@ def get_collection_by_collector(db: Session, date1: date, date2: date) -> dict:
             User.is_deleted,
             func.coalesce(func.sum(Transaction.amount), 0).label("total_amount"),
             func.coalesce(func.sum(Transaction.ta_amount), 0).label("ta_amount"),
+            func.coalesce(func.sum(_business_ta()), 0).label("ta_business"),
             func.count(Transaction.id).label("txn_count"),
             _mode(PaymentMethod.CASH).label("cash"),
             _mode(PaymentMethod.GPAY).label("gpay"),
@@ -1141,6 +1142,7 @@ def get_collection_by_collector(db: Session, date1: date, date2: date) -> dict:
             "is_active": bool(r.is_active) and not bool(r.is_deleted),
             "total_amount": _d(r.total_amount),
             "ta_amount": _d(r.ta_amount),
+            "ta_kept": _d(r.ta_amount) - _d(r.ta_business),
             "transaction_count": r.txn_count,
             "cash": _d(r.cash),
             "gpay": _d(r.gpay),
@@ -1155,6 +1157,7 @@ def get_collection_by_collector(db: Session, date1: date, date2: date) -> dict:
         "date2": date2,
         "total_collected": sum((r["total_amount"] for r in results), _ZERO),
         "total_ta": sum((r["ta_amount"] for r in results), _ZERO),
+        "total_ta_kept": sum((r["ta_kept"] for r in results), _ZERO),
         "total_transactions": sum(r["transaction_count"] for r in results),
         "results": results,
     }
@@ -1320,18 +1323,47 @@ def get_monthly_trends(db: Session, months: int = 12) -> dict:
 # --------------------------------------------------
 # DAY REPORT (daily cash book)
 # --------------------------------------------------
+# Travelling Allowance that belongs to the business. TA the collector keeps is
+# in no total.
+def _business_ta():
+    return case(
+        (Transaction.ta_kept_by_collector == False, Transaction.ta_amount),  # noqa: E712
+        else_=0,
+    )
+
+
+def _ta_income_total(
+    db: Session, date1: Optional[date] = None, date2: Optional[date] = None
+) -> Decimal:
+    q = (
+        db.query(func.coalesce(func.sum(_business_ta()), 0))
+        .join(Loan, Loan.id == Transaction.loan_id)
+        .filter(
+            Transaction.status == TransactionStatus.SUCCESS,
+            Transaction.is_deleted == False,  # noqa: E712
+            Loan.is_deleted == False,  # noqa: E712
+        )
+    )
+    if date1 is not None:
+        q = q.filter(Transaction.effective_payment_date >= date1)
+    if date2 is not None:
+        q = q.filter(Transaction.effective_payment_date <= date2)
+    return _d(q.scalar())
+
+
 _REFUND_DESCRIPTION = "Refund to customer"
 
 
 def _cash_position_before(db: Session, day: date) -> Decimal:
     """
     Net cash position from system-tracked money movements strictly before `day`:
-    all SUCCESS receipts (REGULAR EMIs + DOWN_PAYMENTs) and closing charges,
+    all SUCCESS receipts (REGULAR EMIs + DOWN_PAYMENTs, with any TA that is the
+    business's) and closing charges,
     plus net capital & expense entries (cash_entries), minus all loan
     disbursements (principal of loans approved before `day`) and refunds paid.
     """
     receipts = (
-        db.query(func.coalesce(func.sum(Transaction.amount), 0))
+        db.query(func.coalesce(func.sum(Transaction.amount + _business_ta()), 0))
         .join(Loan, Loan.id == Transaction.loan_id)
         .filter(
             Transaction.status == TransactionStatus.SUCCESS,
@@ -1360,6 +1392,10 @@ def _cash_position_before(db: Session, day: date) -> Decimal:
     )
 
 
+def _receipt_ta(receipt: dict) -> Decimal:
+    return _ZERO if receipt["ta_kept_by_collector"] else receipt["ta_amount"]
+
+
 def get_day_report(db: Session, date1: date, date2: date) -> dict:
     """
     Daily cash book over [date1, date2] (inclusive), one section per day that
@@ -1367,7 +1403,8 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
 
     Receipts   = SUCCESS transactions bucketed on effective_payment_date
                  (REGULAR EMIs and DOWN_PAYMENTs both count — a cash book
-                 tracks money in, not just EMI collection), plus closing
+                 tracks money in, not just EMI collection), with any TA that
+                 is the business's, plus closing
                  charges on closure_date and CAPITAL_IN / OTHER_INCOME cash
                  entries on entry_date.
     Payments   = loan disbursements (principal) bucketed on approval_date,
@@ -1425,6 +1462,7 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
                 "collected_by": collector.username if collector is not None else None,
                 "amount": _d(txn.amount),
                 "ta_amount": _d(txn.ta_amount),
+                "ta_kept_by_collector": txn.ta_kept_by_collector,
             }
         )
 
@@ -1481,6 +1519,7 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
                     "collected_by": closed_by.username if closed_by is not None else None,
                     "amount": _d(closure.closing_charges),
                     "ta_amount": _ZERO,
+                    "ta_kept_by_collector": False,
                 }
             )
         if closure.refund_paid_on and date1 <= closure.refund_paid_on <= date2:
@@ -1540,7 +1579,11 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
         entries_out = entries_out_by_day.get(day, [])
         day_entries_in = sum((e["amount"] for e in entries_in), _ZERO)
         day_entries_out = sum((e["amount"] for e in entries_out), _ZERO)
-        day_receipts = sum((r["amount"] for r in receipts), _ZERO) + day_entries_in
+        # TA collected alongside EMIs is its own line, like iFinance's "EMI TA".
+        day_ta = sum((_receipt_ta(r) for r in receipts), _ZERO)
+        day_receipts = (
+            sum((r["amount"] for r in receipts), _ZERO) + day_ta + day_entries_in
+        )
         day_payments = sum((p["amount"] for p in payments), _ZERO) + day_entries_out
         day_emi = sum(
             (
@@ -1558,18 +1601,17 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
             ),
             _ZERO,
         )
-        day_down_payments = day_receipts - day_entries_in - day_emi - day_charges
+        day_down_payments = (
+            day_receipts - day_entries_in - day_emi - day_ta - day_charges
+        )
         day_refunds = sum(
             (p["amount"] for p in payments if p["description"] == _REFUND_DESCRIPTION),
             _ZERO,
         )
-        # TA (Travelling Allowance) — collected alongside EMIs, reported as its own
-        # line like iFinance's "EMI TA"; kept OUT of receipts/emi/position totals.
-        day_ta = sum((r["ta_amount"] for r in receipts), _ZERO)
         for r in receipts:
             mode = r["payment_mode"]
             key = mode.value.lower() if mode in _BREAKDOWN_MODES else "other"
-            mode_totals[key] += r["amount"]
+            mode_totals[key] += r["amount"] + _receipt_ta(r)
         for e in entries_in:
             key = "capital_in" if e["entry_type"] == CashEntryType.CAPITAL_IN else "other_income"
             grand[key] += e["amount"]
@@ -2174,8 +2216,8 @@ def get_pnl(db: Session, date1: date, date2: date) -> dict:
     Profit & Loss for [date1, date2].
 
     Income = interest earned on the window's EMI collections (flat-rate share,
-    same rule as Received Interest) + OTHER_INCOME cash entries + closing
-    charges + fee income + penalty income. Expenses = EXPENSE cash entries,
+    same rule as Received Interest) + the business's TA + OTHER_INCOME cash
+    entries + closing charges + fee income + penalty income. Expenses = EXPENSE cash entries,
     broken down by category, plus any refund paid beyond what the customer had
     overpaid. (Returning an overpayment is neither income nor expense.)
     Capital movements and down payments are balance-sheet items, not P&L;
@@ -2193,21 +2235,7 @@ def get_pnl(db: Session, date1: date, date2: date) -> dict:
     fee_income = _fee_income_total(db, date1, date2)
     penalty_income = _penalty_income_total(db, date1, date2)
     expenses = sums.get(CashEntryType.EXPENSE, _ZERO)
-    # TA (Travelling Allowance) collected on EMIs is real income, separate from
-    # the interest share — bucket on the same effective_payment_date window.
-    ta_income = _d(
-        db.query(func.coalesce(func.sum(Transaction.ta_amount), 0))
-        .join(Loan, Loan.id == Transaction.loan_id)
-        .filter(
-            Transaction.status == TransactionStatus.SUCCESS,
-            Transaction.transaction_type == TransactionType.REGULAR,
-            Transaction.is_deleted == False,
-            Loan.is_deleted == False,
-            Transaction.effective_payment_date >= date1,
-            Transaction.effective_payment_date <= date2,
-        )
-        .scalar()
-    )
+    ta_income = _ta_income_total(db, date1, date2)
     closing_charges = _closing_charges_total(db, date1, date2)
     total_income = (
         interest_received
@@ -2251,8 +2279,8 @@ def get_balance_sheet(db: Session) -> dict:
 
     Assets = cash in hand (the day report's closing position plus retained
     fees) + HP outstanding, split into principal, unearned interest and penalty.
-    Funded by = net capital + retained earnings (interest, other, closing
-    charge, fee and penalty income − expenses − refunds beyond an overpayment −
+    Funded by = net capital + retained earnings (interest, TA, other,
+    closing charge, fee and penalty income − expenses − refunds beyond an overpayment −
     principal written off or forgiven) + that same unearned interest + money
     overpaid by customers and not yet refunded, which is owed back to them.
 
@@ -2294,6 +2322,7 @@ def get_balance_sheet(db: Session) -> dict:
     customer_overpayments = sum((p.owed_to_customer for p in positions), _ZERO)
     refund_cost = sum((p.refund_cost for p in positions), _ZERO)
     closing_charges = _closing_charges_total(db)
+    ta_income = _ta_income_total(db)
     # Fee income: the four one-off charges, recognised at disbursement. They are
     # retained cash (principal is booked out gross while the customer receives
     # principal − fees), so they are added to BOTH cash-in-hand (asset) and
@@ -2310,6 +2339,7 @@ def get_balance_sheet(db: Session) -> dict:
 
     retained_earnings = (
         interest_earned
+        + ta_income
         + other_income
         + closing_charges
         + fee_income
@@ -2339,6 +2369,7 @@ def get_balance_sheet(db: Session) -> dict:
         "capital_out": capital_out,
         "capital_net": capital_in - capital_out,
         "interest_earned": interest_earned,
+        "ta_income": ta_income,
         "other_income": other_income,
         "closing_charges": closing_charges,
         "fee_income": fee_income,

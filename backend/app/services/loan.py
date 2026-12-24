@@ -23,6 +23,7 @@ from app.services.due_cycle import generate_cycles_for_loan, reanchor_cycles
 from app.services.finance import monthly_interest, total_payable as calc_total_payable
 from app.utils.audit import write_audit
 from app.utils.db_errors import safe_integrity_message
+from app.utils.time import business_today
 
 
 def _loan_audit_snapshot(loan: Loan) -> dict:
@@ -343,7 +344,7 @@ def emi_due_status_map(db: Session, loans: list[Loan]) -> dict[uuid.UUID, str]:
     if not running_ids:
         return result
 
-    today = date.today()
+    today = business_today()
 
     # Earliest still-unpaid (received < due) cycle per loan.
     unpaid_cycles = (
@@ -506,7 +507,7 @@ def approve_loan(
     if loan.down_payment and loan.down_payment > 0 and not down_payment_mode:
         raise ValueError("down_payment_mode is required when down_payment > 0")
 
-    today = date.today()
+    today = business_today()
     # Approval date defaults to today, but the admin may backdate it to the real
     # iFinance origination date. Never allow a future date.
     eff_approval = approval_date or today

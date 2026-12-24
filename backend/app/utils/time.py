@@ -11,6 +11,8 @@ so the date matches the user-facing timezone, not the server's clock.
 from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
 
+from app.core.config import settings
+
 
 def local_midnight(d: date, tz_name: str) -> datetime:
     """
@@ -28,6 +30,12 @@ def local_midnight(d: date, tz_name: str) -> datetime:
 def utcnow() -> datetime:
     """Timezone-aware current UTC time. Use everywhere instead of datetime.utcnow()."""
     return datetime.now(timezone.utc)
+
+
+def business_today() -> date:
+    """Today where the business is (REPORTS_TIMEZONE). The default for any
+    business date; never `date.today()`, which follows the server's clock."""
+    return today_in_tz(settings.REPORTS_TIMEZONE)
 
 
 def today_in_tz(tz_name: str) -> date:

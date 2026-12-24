@@ -42,6 +42,7 @@ from app.services.penalty import (
     get_active_penalty_for_cycle,
 )
 from app.utils.audit import write_audit
+from app.utils.time import business_today
 
 logger = logging.getLogger("nightly_cycle_check")
 
@@ -301,7 +302,7 @@ def run_once(db: Optional[Session] = None) -> dict:
     """
     own_session = db is None
     db = db or SessionLocal()
-    today = date.today()
+    today = business_today()
 
     totals = {
         "loans_scanned": 0,

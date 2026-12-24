@@ -42,11 +42,14 @@ function mapErr(error: unknown): string {
 interface FormValues {
   amount: string
   ta_amount: string
+  ta_owner: '' | 'BUSINESS' | 'EMPLOYEE'
   payment_mode: PaymentMethod
   effective_payment_date: Dayjs | null
   due_cycle_id: string
   notes: string
 }
+
+const hasTa = (s: string) => Number(s.trim()) > 0
 
 const Schema = z.object({
   amount: z.string().refine((s) => {
@@ -59,12 +62,16 @@ const Schema = z.object({
     const n = Number(s.trim())
     return Number.isFinite(n) && n >= 0
   }, 'Enter a valid TA amount (0 or more)'),
+  ta_owner: z.enum(['', 'BUSINESS', 'EMPLOYEE']),
   payment_mode: PaymentMethod,
   effective_payment_date: optionalDate,
   due_cycle_id: z
     .string()
     .min(1, 'Pick a cycle to apply this payment to'),
   notes: z.string(),
+}).refine((v) => !hasTa(v.ta_amount) || v.ta_owner !== '', {
+  path: ['ta_owner'],
+  message: 'Choose where the TA goes',
 })
 
 export function RecordPaymentDialog({
@@ -109,6 +116,7 @@ export function RecordPaymentDialog({
     () => ({
       amount: defaultAmount,
       ta_amount: '',
+      ta_owner: '',
       payment_mode: 'CASH',
       effective_payment_date: dayjs(),
       due_cycle_id: seededCycleId,
@@ -124,6 +132,8 @@ export function RecordPaymentDialog({
     reset,
     formState: { errors },
   } = useForm<FormValues>({ resolver: zodResolver(Schema), defaultValues: defaults })
+
+  const showTaOwner = hasTa(useWatch({ control, name: 'ta_amount' }))
 
   // Watch the live cycle pick so we can warn when the user has selected a
   // cycle that's already fully paid. The backend accepts overpayments (per
@@ -175,6 +185,7 @@ export function RecordPaymentDialog({
       loan_id: loanId,
       amount: v.amount.trim(),
       ta_amount: v.ta_amount.trim() === '' ? undefined : v.ta_amount.trim(),
+      ta_kept_by_collector: hasTa(v.ta_amount) ? v.ta_owner === 'EMPLOYEE' : undefined,
       payment_mode: v.payment_mode,
       // Cycle is required (zod-validated) so v.due_cycle_id is always a real
       // UUID by the time we get here.
@@ -232,10 +243,39 @@ export function RecordPaymentDialog({
               label="TA (Travelling Allowance)"
               inputMode="decimal"
               placeholder="Optional — e.g. 200"
-              hint="Collected on top of the EMI. Separate income; not part of the loan balance."
+              hint="Collected on top of the EMI. Not part of the loan balance."
               {...register('ta_amount')}
               error={errors.ta_amount?.message}
             />
+
+            {showTaOwner && (
+              <Controller
+                control={control}
+                name="ta_owner"
+                render={({ field, fieldState }) => (
+                  <Input
+                    select
+                    id="rp_ta_owner"
+                    label="Where does the TA go?"
+                    required
+                    hint={
+                      field.value === 'BUSINESS'
+                        ? 'Counted as cash received and as income.'
+                        : field.value === 'EMPLOYEE'
+                          ? 'Noted on this payment only. Not counted as business cash or income.'
+                          : undefined
+                    }
+                    value={field.value}
+                    onChange={field.onChange}
+                    onBlur={field.onBlur}
+                    error={fieldState.error?.message}
+                  >
+                    <MenuItem value="BUSINESS">Business money</MenuItem>
+                    <MenuItem value="EMPLOYEE">Kept by the employee</MenuItem>
+                  </Input>
+                )}
+              />
+            )}
 
             <Controller
               control={control}

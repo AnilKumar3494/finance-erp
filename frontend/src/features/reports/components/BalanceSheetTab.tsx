@@ -41,6 +41,7 @@ function computeView(r: BalanceSheetReport, showFees: boolean, showPenalties: bo
   const receivablePrincipal = Number(r.receivable_principal) + (Number(r.penalty_receivable) - penRecv)
   const retained =
     Number(r.interest_earned) +
+    Number(r.ta_income) +
     Number(r.other_income) +
     Number(r.closing_charges) +
     feeInc +
@@ -109,6 +110,7 @@ function exportCsv(report: BalanceSheetReport, v: SheetView) {
       ['Funded by', 'Capital withdrawn', report.capital_out],
       ['Funded by', 'Capital (net)', report.capital_net],
       ['Funded by', 'Interest earned to date', report.interest_earned],
+      ['Funded by', 'TA income to date', report.ta_income],
       ['Funded by', 'Other income to date', report.other_income],
       ['Funded by', 'Closing charges to date', report.closing_charges],
       ...(v.showFees ? [['Funded by', 'Fee income to date', String(v.feeIncome)]] : []),
@@ -155,6 +157,7 @@ function exportPdf(report: BalanceSheetReport, v: SheetView, orgName: string) {
           { label: 'Less: capital withdrawn', value: pdfINR(-Number(report.capital_out)), indent: true },
           { label: 'Capital (net)', value: pdfINR(report.capital_net) },
           { label: 'Interest earned to date', value: pdfINR(report.interest_earned), indent: true },
+          { label: 'TA income to date', value: pdfINR(report.ta_income), indent: true },
           { label: 'Other income to date', value: pdfINR(report.other_income), indent: true },
           { label: 'Closing charges to date', value: pdfINR(report.closing_charges), indent: true },
           ...(v.showFees
@@ -285,6 +288,7 @@ export function BalanceSheetTab() {
                     <Line label="Less: capital withdrawn" value={neg(report.capital_out)} indent />
                     <Line label="Capital (net)" value={report.capital_net} />
                     <Line label="Interest earned to date" value={report.interest_earned} indent />
+                    <Line label="TA income to date" value={report.ta_income} indent />
                     <Line label="Other income to date" value={report.other_income} indent />
                     <Line label="Closing charges to date" value={report.closing_charges} indent />
                     {showFees && (
@@ -328,7 +332,7 @@ export function BalanceSheetTab() {
           <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 900 }}>
             Cash in hand is the running cash-book position plus retained fees. Receivables split each
             open finance&apos;s outstanding into principal, unearned interest, and outstanding
-            penalty. Retained earnings = interest + other income + closing charges + fee income + penalty income −
+            penalty. Retained earnings = interest + TA + other income + closing charges + fee income + penalty income −
             expenses − principal written off or forgiven in settlements. Down payments count as cash
             and reduce the principal still owed. Fees and penalties are recognised when
             charged; use the switches above to drop either — the amount then leaves income (and

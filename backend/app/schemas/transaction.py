@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.models.transaction import (
     PaymentMethod,
@@ -27,6 +27,7 @@ class TransactionFields(BaseModel):
         Decimal("0"),
         description="Travelling Allowance collected with this EMI (separate income; not part of the EMI amount or loan balance).",
     )
+    ta_kept_by_collector: bool = False
     notes: Optional[str] = None
 
 
@@ -82,6 +83,19 @@ class TransactionCreate(TransactionBase):
         description="Cycle to allocate this payment to. Required.",
     )
 
+    ta_kept_by_collector: Optional[bool] = Field(
+        None,
+        description="Required with a TA: true when the collector keeps it, false when it is business money.",
+    )
+
+    @model_validator(mode="after")
+    def _ta_needs_an_owner(self) -> "TransactionCreate":
+        if self.ta_amount > 0 and self.ta_kept_by_collector is None:
+            raise ValueError(
+                "Say whether the TA is business money or kept by the employee"
+            )
+        return self
+
 
 # --------------------------------------------------
 # UPDATE
@@ -110,6 +124,10 @@ class TransactionUpdate(BaseModel):
         max_digits=15,
         decimal_places=2,
         description="Correct the Travelling Allowance collected with this payment.",
+    )
+    ta_kept_by_collector: Optional[bool] = Field(
+        None,
+        description="Correct who the TA belongs to. Required when adding a TA to a payment that had none.",
     )
     effective_payment_date: Optional[date] = Field(
         None,

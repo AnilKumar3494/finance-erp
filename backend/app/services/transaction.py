@@ -25,6 +25,7 @@ from app.schemas.transaction import TransactionCreate, TransactionUpdate
 from app.services.due_cycle import find_target_cycle_for_payment
 from app.services.finance import total_payable as calc_total_payable
 from app.utils.audit import write_audit
+from app.utils.time import business_today
 
 # Loan statuses that accept a NEW incoming payment (record + confirm).
 # BAD_DEBT_PROPOSED is a proposal pending admin review, not a settled write-off
@@ -49,6 +50,8 @@ def _txn_audit_snapshot(t: Transaction) -> dict:
     return {
         "loan_id": str(t.loan_id),
         "amount": str(t.amount),
+        "ta_amount": str(t.ta_amount),
+        "ta_kept_by_collector": t.ta_kept_by_collector,
         "payment_mode": t.payment_mode.value if t.payment_mode else None,
         "status": t.status.value,
         "transaction_type": t.transaction_type.value,
@@ -466,7 +469,7 @@ def create_transaction(
         overpayment_excess = data.amount
 
     # --- Resolve effective date and target due-cycle ---
-    eff_date = data.effective_payment_date or date.today()
+    eff_date = data.effective_payment_date or business_today()
     target_cycle = resolve_due_cycle_for_payment(
         db=db,
         loan=loan,
@@ -489,6 +492,7 @@ def create_transaction(
         loan_id=data.loan_id,
         amount=data.amount,
         ta_amount=data.ta_amount or Decimal("0"),
+        ta_kept_by_collector=bool(data.ta_kept_by_collector),
         payment_mode=data.payment_mode,
         notes=base_notes or None,
         status=TransactionStatus.PENDING,
@@ -772,6 +776,13 @@ def update_transaction(
             if new_cycle is None:
                 raise ValueError("due_cycle_id does not belong to this loan or is deleted")
         fields["due_cycle_id"] = new_cycle.id if new_cycle else None
+
+    if fields.get("ta_kept_by_collector") is None:
+        fields.pop("ta_kept_by_collector", None)
+        if (fields.get("ta_amount") or 0) > 0 and not transaction.ta_amount:
+            raise ValueError(
+                "Say whether the TA is business money or kept by the employee"
+            )
 
     before = _txn_audit_snapshot(transaction)
     old_cycle_id = transaction.due_cycle_id

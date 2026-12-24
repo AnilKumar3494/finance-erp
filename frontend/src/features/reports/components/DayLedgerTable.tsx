@@ -8,36 +8,13 @@ import TableRow from '@mui/material/TableRow'
 import Typography from '@mui/material/Typography'
 import { useNavigate } from '@tanstack/react-router'
 
-import type { DayReportDay, DayReportEntry, DayReportReceipt } from '@/api/queries/reports'
+import type { DayReportDay, DayReportEntry } from '@/api/queries/reports'
 import { CASH_ENTRY_TYPE_LABELS } from '@/api/queries/cashEntries'
 import { Card } from '@/components/primitives'
 import { fmtINR } from '@/lib/format'
+import { receiptDesc, receiptTotal } from '../dayReceipt'
 
 const inr = (s: string) => fmtINR(Number(s))
-
-// GPAY → GPay etc. — mirror the transaction tables' labels without importing
-// the loans feature.
-const MODE_LABELS: Record<string, string> = {
-  CASH: 'Cash',
-  GPAY: 'GPay',
-  PHONEPE: 'PhonePe',
-  BANK_TRANSFER: 'Bank transfer',
-  OTHER: 'Other',
-}
-
-function receiptDesc(r: DayReportReceipt): string {
-  const kind =
-    r.transaction_type === 'DOWN_PAYMENT'
-      ? 'Down payment'
-      : r.transaction_type === 'CLOSING_CHARGES'
-        ? 'Closing charges'
-        : r.cycle_number != null
-          ? `EMI · cycle #${r.cycle_number}`
-          : 'EMI'
-  // Surface the Travelling Allowance collected on this receipt (iFinance "EMI TA").
-  const ta = Number(r.ta_amount) > 0 ? ` · TA ${inr(r.ta_amount)}` : ''
-  return `${kind} · ${MODE_LABELS[r.payment_mode] ?? r.payment_mode}${ta}`
-}
 
 // A capital/expense ledger row — no loan to click through to, so it renders
 // as a plain (non-clickable) row.
@@ -127,7 +104,7 @@ export function DayLedgerTable({ day }: { day: DayReportDay }) {
                 <TableCell>{receiptDesc(r)}</TableCell>
                 <TableCell>{r.collected_by ?? '—'}</TableCell>
                 <TableCell align="right" sx={{ fontWeight: 600, color: 'success.main' }}>
-                  {inr(r.amount)}
+                  {fmtINR(receiptTotal(r))}
                 </TableCell>
                 <TableCell align="right">—</TableCell>
               </TableRow>
@@ -207,7 +184,7 @@ export function PositionNote() {
   return (
     <Box sx={{ mt: 1 }}>
       <Typography variant="caption" color="text.secondary">
-        Position = collections + closing charges + capital &amp; other income − finance disbursed −
+        Position = collections + TA handed in + closing charges + capital &amp; other income − finance disbursed −
         customer refunds − expenses &amp; withdrawals, cumulative since the first record. Record non-loan
         movements under Reports → Capital &amp; Expenses.
       </Typography>

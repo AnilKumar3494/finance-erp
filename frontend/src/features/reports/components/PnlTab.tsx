@@ -83,7 +83,7 @@ export function PnlTab() {
       ['Section', 'Item', 'Amount'],
       [
         ['Income', 'Interest earned on collections', report.interest_received],
-        ['Income', 'TA collected', report.ta_income],
+        ['Income', 'TA income', report.ta_income],
         ['Income', 'Other income', report.other_income],
         ['Income', 'Closing charges', report.closing_charges],
         ...(showFees ? [['Income', 'Fee income', report.fee_income]] : []),
@@ -109,7 +109,7 @@ export function PnlTab() {
           heading: 'INCOME',
           lines: [
             { label: 'Interest earned on collections', value: pdfINR(report.interest_received), indent: true },
-            { label: 'TA collected', value: pdfINR(report.ta_income), indent: true },
+            { label: 'TA income', value: pdfINR(report.ta_income), indent: true },
             { label: 'Other income', value: pdfINR(report.other_income), indent: true },
             { label: 'Closing charges', value: pdfINR(report.closing_charges), indent: true },
             ...(showFees
@@ -141,7 +141,7 @@ export function PnlTab() {
       ],
       note:
         'Interest earned is the flat-rate interest share of EMI collections dated in this period. ' +
-        'Other income and expenses come from the Capital & Expenses ledger; closing charges and any ' +
+        'TA counts only when it was handed to the business. Other income and expenses come from the Capital & Expenses ledger; closing charges and any ' +
         'refund beyond an overpayment come from closed finances. Capital in/out and down ' +
         'payments are balance-sheet items, not earnings.',
     })
@@ -236,7 +236,7 @@ export function PnlTab() {
                         </TableCell>
                       </TableRow>
                       <TableRow>
-                        <TableCell>TA (travelling allowance) collected</TableCell>
+                        <TableCell>TA (travelling allowance) income</TableCell>
                         <TableCell align="right" sx={{ color: 'success.main' }}>
                           {inr(report.ta_income)}
                         </TableCell>
@@ -322,7 +322,8 @@ export function PnlTab() {
 
               <Typography variant="body2" color="text.secondary">
                 Interest earned is the flat-rate interest share of EMI collections dated in this
-                period (the same rule as the Received Interest report). Other income and expenses
+                period (the same rule as the Received Interest report). TA counts only when it was handed
+                to the business. Other income and expenses
                 come from entries recorded under Reports → Capital &amp; Expenses; closing charges and
                 any refund beyond an overpayment come from closed finances. Capital in/out
                 and down payments are not earnings, so they appear on the Balance Sheet instead.
