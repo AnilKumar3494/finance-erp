@@ -22,9 +22,10 @@ import { useCloseLoan, type LoanCloseRequest, type LoanResponse } from '@/api/qu
 import { loanDisplayId } from '@/features/loans/loanIdentity'
 import { useLoanSummary } from '@/api/queries/transactions'
 import { Btn, ErrorBanner, FieldLabel, Input, Spinner } from '@/components/primitives'
-import type { ClosureType } from '@/schemas/enums'
+import { PaymentMethod, type ClosureType } from '@/schemas/enums'
 import { fmtINR } from '@/lib/format'
 import { optionalDate } from '@/schemas/primitives'
+import { PAYMENT_METHOD_LABELS } from '../paymentMethodLabels'
 
 const CLOSURE_TYPE_LABELS: Record<ClosureType, string> = {
   NORMAL_TENURE: 'Normal (tenure completed)',
@@ -54,6 +55,8 @@ function parseAmount(s: string): number | null {
   const n = Number(t)
   return Number.isFinite(n) ? n : null
 }
+
+const isPositive = (s: string) => (parseAmount(s) ?? 0) > 0
 
 // amount_written_off the backend will require for the chosen type.
 function computeWriteOff(type: ClosureType, outstanding: number, settlement: number): number {
@@ -123,11 +126,12 @@ export function CloseAction({ loan }: CloseActionProps) {
 interface CloseFormValues {
   closure_type: ClosureType | ''
   final_settlement_amount: string
+  payment_mode: PaymentMethod
   closing_charges: string
   charge_waived: boolean
   waiver_reason: string
   refund_due_to_customer: string
-  refund_status: string
+  refund_paid: 'NO' | 'YES'
   noc_issued: boolean
   noc_reference: string
   closure_date: Dayjs | null
@@ -168,11 +172,12 @@ function CloseForm({ loan, outstanding, totalPaid, onCancel, onDone }: CloseForm
         .object({
           closure_type: z.enum(['NORMAL_TENURE', 'EARLY_FORECLOSURE', 'NEGOTIATED_SETTLEMENT', 'WRITE_OFF']).or(z.literal('')),
           final_settlement_amount: z.string(),
+          payment_mode: PaymentMethod,
           closing_charges: z.string(),
           charge_waived: z.boolean(),
           waiver_reason: z.string(),
           refund_due_to_customer: z.string(),
-          refund_status: z.string(),
+          refund_paid: z.enum(['NO', 'YES']),
           noc_issued: z.boolean(),
           noc_reference: z.string(),
           closure_date: optionalDate,
@@ -244,11 +249,12 @@ function CloseForm({ loan, outstanding, totalPaid, onCancel, onDone }: CloseForm
     defaultValues: {
       closure_type: availableTypes.length === 1 ? availableTypes[0] : '',
       final_settlement_amount: out === 0 ? totalPaid : '',
+      payment_mode: 'CASH',
       closing_charges: '',
       charge_waived: false,
       waiver_reason: '',
       refund_due_to_customer: '',
-      refund_status: '',
+      refund_paid: 'NO',
       noc_issued: false,
       noc_reference: '',
       closure_date: dayjs(),
@@ -261,6 +267,11 @@ function CloseForm({ loan, outstanding, totalPaid, onCancel, onDone }: CloseForm
   const chargeWaived = watch('charge_waived')
   const nocIssued = watch('noc_issued')
   const isWriteOff = watchedType === 'WRITE_OFF'
+  const isNegotiated = watchedType === 'NEGOTIATED_SETTLEMENT'
+  const receivesMoney =
+    (isNegotiated && isPositive(watchedSettlement)) ||
+    (!isWriteOff && !chargeWaived && isPositive(watch('closing_charges')))
+  const hasRefund = isPositive(watch('refund_due_to_customer'))
 
   const writeOffPreview =
     watchedType === ''
@@ -278,12 +289,13 @@ function CloseForm({ loan, outstanding, totalPaid, onCancel, onDone }: CloseForm
     const payload: LoanCloseRequest = {
       closure_type: type,
       final_settlement_amount: settlement,
+      payment_mode: receivesMoney ? values.payment_mode : null,
       amount_written_off: writeOff,
       charge_waived: values.charge_waived,
       closing_charges: isWO || values.charge_waived ? '0' : (values.closing_charges.trim() || '0'),
       waiver_reason: values.charge_waived ? values.waiver_reason.trim() : null,
       refund_due_to_customer: values.refund_due_to_customer.trim() || '0',
-      refund_status: values.refund_status.trim() || null,
+      refund_paid: isPositive(values.refund_due_to_customer) && values.refund_paid === 'YES',
       noc_issued: values.noc_issued,
       noc_reference: values.noc_issued ? values.noc_reference.trim() : null,
       closure_date: values.closure_date ? values.closure_date.format('YYYY-MM-DD') : undefined,
@@ -339,11 +351,16 @@ function CloseForm({ loan, outstanding, totalPaid, onCancel, onDone }: CloseForm
             {!isWriteOff && (
               <Input
                 id="final_settlement_amount"
-                label="Final settlement amount"
+                label={isNegotiated ? 'Settlement amount received now' : 'Final settlement amount'}
                 required
                 inputMode="decimal"
                 {...register('final_settlement_amount')}
                 error={errors.final_settlement_amount?.message}
+                hint={
+                  isNegotiated
+                    ? 'Recorded as a payment on the closure date. Enter 0 if you already recorded it under Transactions.'
+                    : undefined
+                }
               />
             )}
 
@@ -379,6 +396,7 @@ function CloseForm({ loan, outstanding, totalPaid, onCancel, onDone }: CloseForm
                     label="Closing charges"
                     inputMode="decimal"
                     placeholder="0"
+                    hint="Received now. Added to the cash book on the closure date."
                     {...register('closing_charges')}
                     error={errors.closing_charges?.message}
                   />
@@ -397,6 +415,31 @@ function CloseForm({ loan, outstanding, totalPaid, onCancel, onDone }: CloseForm
               </>
             )}
 
+            {receivesMoney && (
+              <Controller
+                control={control}
+                name="payment_mode"
+                render={({ field, fieldState }) => (
+                  <Input
+                    select
+                    id="payment_mode"
+                    label="Payment mode"
+                    required
+                    value={field.value}
+                    onChange={field.onChange}
+                    onBlur={field.onBlur}
+                    error={fieldState.error?.message}
+                  >
+                    {PaymentMethod.options.map((m) => (
+                      <MenuItem key={m} value={m}>
+                        {PAYMENT_METHOD_LABELS[m]}
+                      </MenuItem>
+                    ))}
+                  </Input>
+                )}
+              />
+            )}
+
             <Box
               sx={{
                 display: 'grid',
@@ -412,13 +455,30 @@ function CloseForm({ loan, outstanding, totalPaid, onCancel, onDone }: CloseForm
                 {...register('refund_due_to_customer')}
                 error={errors.refund_due_to_customer?.message}
               />
-              <Input
-                id="refund_status"
-                label="Refund status"
-                placeholder="e.g. Pending, Paid"
-                {...register('refund_status')}
-                error={errors.refund_status?.message}
-              />
+              {hasRefund && (
+                <Controller
+                  control={control}
+                  name="refund_paid"
+                  render={({ field }) => (
+                    <Input
+                      select
+                      id="refund_paid"
+                      label="Refund payment"
+                      hint={
+                        field.value === 'YES'
+                          ? 'Leaves the cash book on the closure date.'
+                          : 'Record it later from this finance once you have paid it.'
+                      }
+                      value={field.value}
+                      onChange={field.onChange}
+                      onBlur={field.onBlur}
+                    >
+                      <MenuItem value="NO">Not paid yet</MenuItem>
+                      <MenuItem value="YES">Paid now</MenuItem>
+                    </Input>
+                  )}
+                />
+              )}
             </Box>
 
             <Controller

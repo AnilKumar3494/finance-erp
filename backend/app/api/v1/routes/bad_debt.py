@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.db import get_db
+from app.dependencies.access import assert_loan_access
 from app.dependencies.auth import get_current_user, require_admin
 from app.models.bad_debt_proposal import BadDebtProposal, BadDebtProposalStatus
 from app.models.customer import Customer
@@ -50,7 +51,8 @@ def propose_route(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Any authenticated role can propose. Approval is admin-gated.
+    # Anyone with access to the loan can propose: admins, or the employee its
+    # customer is assigned to. Approval is admin-gated.
     loan = (
         db.query(Loan)
         .filter(Loan.id == loan_id, Loan.is_deleted.is_(False))
@@ -61,6 +63,7 @@ def propose_route(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Loan not found"
         )
+    assert_loan_access(loan, current_user, db)
 
     try:
         proposal = propose_bad_debt(

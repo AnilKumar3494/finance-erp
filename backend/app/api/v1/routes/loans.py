@@ -25,7 +25,11 @@ from app.schemas.loan import (
     UserNested,
     VehicleNested,
 )
-from app.schemas.loan_closure import LoanCloseRequest, LoanClosureResponse
+from app.schemas.loan_closure import (
+    ClosureRefundRequest,
+    LoanCloseRequest,
+    LoanClosureResponse,
+)
 from app.services.loan import (
     approve_loan,
     calculate_monthly_interest,
@@ -40,7 +44,11 @@ from app.services.loan import (
     soft_delete_loan,
     update_loan,
 )
-from app.services.loan_closure import close_loan as close_loan_with_closure
+from app.services.loan_closure import (
+    close_loan as close_loan_with_closure,
+    get_active_closure_for_loan,
+    set_refund_paid,
+)
 
 router = APIRouter(prefix="/loans", tags=["Loans"])
 
@@ -490,10 +498,66 @@ def close_loan_route(
     return closure
 
 
+@router.get(
+    "/{loan_id}/closure",
+    response_model=Optional[LoanClosureResponse],
+    summary="The loan's active closure record, or null if it has none",
+)
+def get_loan_closure_route(
+    loan_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    loan = get_loan(db, loan_id)
+    if not loan:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Loan not found"
+        )
+    assert_loan_access(loan, current_user, db)
+    # Null, not 404: thousands of migrated closed loans have no closure record.
+    return get_active_closure_for_loan(db, loan_id)
+
+
+@router.put(
+    "/{loan_id}/closure/refund",
+    response_model=LoanClosureResponse,
+    summary="Record when the closure's refund was paid; null undoes it (admin)",
+)
+def set_refund_paid_route(
+    request: Request,
+    loan_id: uuid.UUID,
+    payload: ClosureRefundRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    loan = (
+        db.query(Loan)
+        .filter(Loan.id == loan_id, Loan.is_deleted.is_(False))
+        .with_for_update()
+        .first()
+    )
+    if not loan:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Loan not found"
+        )
+    try:
+        closure = set_refund_paid(
+            db, loan, payload.paid_on, current_user.id, request=request
+        )
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from e
+    db.commit()
+    db.refresh(closure)
+    return closure
+
+
 # --------------------------------------------------
 # (REMOVED) Direct mark-bad-debt route.
 # Bad-debt is now a two-step propose / review flow:
-#   POST /api/v1/loans/{id}/bad-debt/propose   (any authenticated user)
+#   POST /api/v1/loans/{id}/bad-debt/propose   (anyone with access to the loan)
 #   POST /api/v1/bad-debt-proposals/{id}/review (admin/super-admin)
 # To formally write-off an approved proposal, admin uses:
 #   POST /api/v1/loans/{id}/close  with closure_type=WRITE_OFF

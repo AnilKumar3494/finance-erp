@@ -29,9 +29,11 @@ function receiptDesc(r: DayReportReceipt): string {
   const kind =
     r.transaction_type === 'DOWN_PAYMENT'
       ? 'Down payment'
-      : r.cycle_number != null
-        ? `EMI · cycle #${r.cycle_number}`
-        : 'EMI'
+      : r.transaction_type === 'CLOSING_CHARGES'
+        ? 'Closing charges'
+        : r.cycle_number != null
+          ? `EMI · cycle #${r.cycle_number}`
+          : 'EMI'
   // Surface the Travelling Allowance collected on this receipt (iFinance "EMI TA").
   const ta = Number(r.ta_amount) > 0 ? ` · TA ${inr(r.ta_amount)}` : ''
   return `${kind} · ${MODE_LABELS[r.payment_mode] ?? r.payment_mode}${ta}`
@@ -137,7 +139,7 @@ export function DayLedgerTable({ day }: { day: DayReportDay }) {
 
             {day.payments.map((p) => (
               <TableRow
-                key={p.loan_id}
+                key={`${p.loan_id}-${p.description}`}
                 hover
                 sx={{ cursor: 'pointer' }}
                 onClick={() => openLoan(p.loan_id)}
@@ -172,6 +174,10 @@ export function DayLedgerTable({ day }: { day: DayReportDay }) {
                   EMI {inr(day.emi_collection)}
                   {Number(day.ta_collection) > 0 ? ` · TA ${inr(day.ta_collection)}` : ''} · Down
                   payments {inr(day.down_payments)}
+                  {Number(day.closing_charges) > 0
+                    ? ` · Closing charges ${inr(day.closing_charges)}`
+                    : ''}
+                  {Number(day.refunds) > 0 ? ` · Refunds ${inr(day.refunds)}` : ''}
                 </Typography>
               </TableCell>
               <TableCell align="right" sx={{ fontWeight: 700, color: 'success.main' }}>
@@ -201,8 +207,8 @@ export function PositionNote() {
   return (
     <Box sx={{ mt: 1 }}>
       <Typography variant="caption" color="text.secondary">
-        Position = collections + capital &amp; other income − finance disbursed −
-        expenses &amp; withdrawals, cumulative since the first record. Record non-loan
+        Position = collections + closing charges + capital &amp; other income − finance disbursed −
+        customer refunds − expenses &amp; withdrawals, cumulative since the first record. Record non-loan
         movements under Reports → Capital &amp; Expenses.
       </Typography>
     </Box>

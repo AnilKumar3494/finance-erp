@@ -13,12 +13,13 @@ Conventions:
     they are origination cash, not EMI collection.
 """
 import uuid
+from dataclasses import dataclass
 from decimal import Decimal
 from datetime import date, datetime, time, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func
+from sqlalchemy import and_, case, func, literal, or_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -26,6 +27,7 @@ from app.models.customer import Customer
 from app.models.document import Document
 from app.models.due_cycle import DueCycle
 from app.models.loan import Loan, LoanStatus
+from app.models.loan_closure import ClosureType, LoanClosure
 from app.models.transaction import (
     PaymentMethod,
     Transaction,
@@ -97,7 +99,29 @@ def _d(value) -> Decimal:
     return Decimal(str(value))
 
 
-# A loan's net outstanding, as a SQL expression: greatest(Σ total_due −
+# What a loan's cycles bill in total, as SQL expressions for use under GROUP BY
+# the loan. Σ total_due is NOT that figure once a cycle is classified late: the
+# penalty engine copies the cycle's (shortfall + penalty) into later cycles as
+# `addon_from_penalties` but leaves the original row's total_due alone, so the
+# shortfall would count twice. And when the LAST cycle is late there is nowhere
+# to spread, so its penalty is in no total_due at all. Dropping the add-ons and
+# adding each penalty once is right in both cases, and equals the loan page's
+# `total_payable`.
+def _scheduled_sum():
+    return func.coalesce(
+        func.sum(DueCycle.total_due - DueCycle.addon_from_penalties), 0
+    )
+
+
+def _penalty_sum():
+    return func.coalesce(func.sum(DueCycle.penalty_amount), 0)
+
+
+def _payable_sum():
+    return _scheduled_sum() + _penalty_sum()
+
+
+# A loan's net outstanding, as a SQL expression: greatest(payable −
 # Σ total_received, 0) over its cycles. This nets an OVERPAID cycle against
 # UNDERPAID ones on the SAME loan — a customer who prepays an EMI genuinely owes
 # less — so a prepayment reduces the balance owed instead of sitting clamped on
@@ -109,8 +133,7 @@ def _d(value) -> Decimal:
 # GROUP BY the loan.
 def _loan_net_outstanding():
     return func.greatest(
-        func.coalesce(func.sum(DueCycle.total_due), 0)
-        - func.coalesce(func.sum(DueCycle.total_received), 0),
+        _payable_sum() - func.coalesce(func.sum(DueCycle.total_received), 0),
         0,
     )
 
@@ -194,50 +217,272 @@ def _fee_income_total(
     return _d(q.scalar())
 
 
-def _penalty_charged_by_loan(db: Session, statuses=OPEN_LOAN_STATUSES) -> dict:
-    """{loan_id: Σ DueCycle.penalty_amount} — total late-payment penalty CHARGED
-    on each loan in `statuses`. penalty_amount (not addon_from_penalties) is the
-    genuinely new money a penalty creates; the addon also carries relocated
-    shortfall. One grouped query."""
-    rows = (
-        db.query(
-            DueCycle.loan_id,
-            func.coalesce(func.sum(DueCycle.penalty_amount), 0),
-        )
-        .join(Loan, Loan.id == DueCycle.loan_id)
-        .filter(
-            DueCycle.is_deleted == False,
-            Loan.is_deleted == False,
-            Loan.status.in_(statuses),
-        )
-        .group_by(DueCycle.loan_id)
-        .all()
+# --------------------------------------------------
+# LOAN POSITION (where every rupee of a finance sits)
+# --------------------------------------------------
+# Payments are applied to a finance in a fixed order: the down payment, then the
+# scheduled EMIs, then penalties; anything beyond that is the customer's money.
+#
+# Interest is flat, so every EMI rupee carries the same interest share. The down
+# payment is origination cash with no interest in it, which means ALL of the
+# finance's interest arrives through the remaining (total payable − down payment)
+# — that is the divisor, not the total payable.
+
+
+def _interest_on(
+    emi_amount: Decimal, principal, interest_rate, tenure, down_payment: Decimal
+) -> Decimal:
+    """Interest carried by `emi_amount` of a finance's scheduled EMIs. Zero when
+    the terms are missing."""
+    if not principal or interest_rate is None or not tenure:
+        return _ZERO
+    principal = _d(principal)
+    payable = calc_total_payable(principal, _d(interest_rate), tenure)
+    through_emis = payable - down_payment
+    if through_emis <= 0:
+        return _ZERO
+    return (emi_amount * (payable - principal) / through_emis).quantize(_ZERO)
+
+
+def _active_closure() -> tuple:
+    """Filters for a loan's one live closure record."""
+    return (
+        LoanClosure.is_deleted == False,  # noqa: E712
+        LoanClosure.superseded_by_id.is_(None),
     )
-    return {loan_id: _d(total) for loan_id, total in rows}
 
 
-def _penalty_income_total(
+def _closure_sum(
+    db: Session, amount, on, date1: Optional[date] = None, date2: Optional[date] = None
+) -> Decimal:
+    """Σ `amount` over live closures whose `on` date is set and in the window."""
+    q = (
+        db.query(func.coalesce(func.sum(amount), 0))
+        .join(Loan, Loan.id == LoanClosure.loan_id)
+        .filter(Loan.is_deleted == False, on.isnot(None), *_active_closure())  # noqa: E712
+    )
+    if date1 is not None:
+        q = q.filter(on >= date1)
+    if date2 is not None:
+        q = q.filter(on <= date2)
+    return _d(q.scalar())
+
+
+def _closing_charges_total(
     db: Session, date1: Optional[date] = None, date2: Optional[date] = None
 ) -> Decimal:
-    """Σ DueCycle.penalty_amount over OPEN loans — the penalty recognised as
-    income. Open-only is deliberate: a loan that flips to BAD_DEBT drops out of
-    this sum, which IS the accrual reversal (its penalty leaves both the open
-    receivable and this income line together). Optional approval-date window for
-    the P&L."""
-    q = (
-        db.query(func.coalesce(func.sum(DueCycle.penalty_amount), 0))
-        .join(Loan, Loan.id == DueCycle.loan_id)
+    """Closing charges received, on the closure date."""
+    return _closure_sum(
+        db, LoanClosure.closing_charges, LoanClosure.closure_date, date1, date2
+    )
+
+
+def _refunds_paid_total(
+    db: Session, date1: Optional[date] = None, date2: Optional[date] = None
+) -> Decimal:
+    """Refunds handed to customers, on the day they were paid."""
+    return _closure_sum(
+        db, LoanClosure.refund_due_to_customer, LoanClosure.refund_paid_on, date1, date2
+    )
+
+
+def _cycle_ledger_subq(db: Session):
+    """Per-loan (scheduled, penalty, collected) from the due-cycle ledger."""
+    return (
+        db.query(
+            DueCycle.loan_id.label("loan_id"),
+            _scheduled_sum().label("scheduled"),
+            _penalty_sum().label("penalty"),
+            func.coalesce(func.sum(DueCycle.total_received), 0).label("collected"),
+        )
+        .filter(DueCycle.is_deleted == False)  # noqa: E712
+        .group_by(DueCycle.loan_id)
+        .subquery()
+    )
+
+
+def _down_payment_subq(db: Session):
+    """Per-loan SUCCESS down payments."""
+    return (
+        db.query(
+            Transaction.loan_id.label("loan_id"),
+            func.sum(Transaction.amount).label("down_payment"),
+        )
         .filter(
-            DueCycle.is_deleted == False,
-            Loan.is_deleted == False,
-            Loan.status.in_(OPEN_LOAN_STATUSES),
+            Transaction.status == TransactionStatus.SUCCESS,
+            Transaction.transaction_type == TransactionType.DOWN_PAYMENT,
+            Transaction.is_deleted == False,  # noqa: E712
+        )
+        .group_by(Transaction.loan_id)
+        .subquery()
+    )
+
+
+@dataclass(frozen=True)
+class _LoanPosition:
+    status: LoanStatus
+    # Unpaid balance, split three ways: principal + interest + penalty.
+    unpaid_principal: Decimal
+    unpaid_interest: Decimal
+    unpaid_penalty: Decimal
+    interest_earned: Decimal
+    penalty_charged: Decimal
+    penalty_collected: Decimal
+    # Paid over and above everything billed — the customer's money.
+    overpaid: Decimal
+    # Refund handed over since closing (0 while it is still owed).
+    refunded: Decimal
+    # Closed by negotiated settlement: the unpaid balance was forgiven.
+    settled: bool
+
+    @property
+    def penalty_income(self) -> Decimal:
+        """Accrued in full while the finance is open; once it is closed or
+        written off, only what was actually collected stays income."""
+        if self.status in OPEN_LOAN_STATUSES:
+            return self.penalty_charged
+        return self.penalty_collected
+
+    @property
+    def owed_to_customer(self) -> Decimal:
+        return max(self.overpaid - self.refunded, _ZERO)
+
+    @property
+    def refund_cost(self) -> Decimal:
+        """Refund beyond what the customer overpaid (an early-closure rebate,
+        say): that part is the business's own money, so it is a cost."""
+        return max(self.refunded - self.overpaid, _ZERO)
+
+
+def _loan_positions(
+    db: Session,
+    date1: Optional[date] = None,
+    date2: Optional[date] = None,
+    *,
+    with_penalty_only: bool = False,
+    refunded_between: Optional[tuple[date, date]] = None,
+) -> dict[uuid.UUID, _LoanPosition]:
+    """
+    Current position of every non-DRAFT loan, keyed by loan id. `date1`/`date2`
+    narrow the set by approval date; the figures themselves stay current.
+    `with_penalty_only` skips loans never charged a penalty (most of them);
+    `refunded_between` keeps only loans whose refund was paid in that window.
+
+    For each loan: unpaid + paid = scheduled + penalty (+ overpaid), and
+    interest_earned + unpaid_interest = the finance's whole interest. Those two
+    identities are what make the balance sheet agree.
+    """
+    ledger = _cycle_ledger_subq(db)
+    downs = _down_payment_subq(db)
+    emis = (
+        db.query(
+            Transaction.loan_id.label("loan_id"),
+            func.sum(Transaction.amount).label("emi_paid"),
+        )
+        .filter(
+            Transaction.status == TransactionStatus.SUCCESS,
+            Transaction.transaction_type == TransactionType.REGULAR,
+            Transaction.is_deleted == False,  # noqa: E712
+        )
+        .group_by(Transaction.loan_id)
+        .subquery()
+    )
+    q = (
+        db.query(
+            Loan.id,
+            Loan.status,
+            Loan.principal,
+            Loan.interest_rate,
+            Loan.tenure,
+            func.coalesce(ledger.c.scheduled, 0).label("scheduled"),
+            func.coalesce(ledger.c.penalty, 0).label("penalty"),
+            func.coalesce(ledger.c.collected, 0).label("collected"),
+            func.coalesce(downs.c.down_payment, 0).label("down_payment"),
+            func.coalesce(emis.c.emi_paid, 0).label("emi_paid"),
+            LoanClosure.closure_type,
+            case(
+                (
+                    LoanClosure.refund_paid_on.isnot(None),
+                    LoanClosure.refund_due_to_customer,
+                ),
+                else_=0,
+            ).label("refunded"),
+        )
+        .outerjoin(ledger, ledger.c.loan_id == Loan.id)
+        .outerjoin(downs, downs.c.loan_id == Loan.id)
+        .outerjoin(emis, emis.c.loan_id == Loan.id)
+        # At most one active closure per loan (uq_loan_closures_loan_active).
+        .outerjoin(LoanClosure, and_(LoanClosure.loan_id == Loan.id, *_active_closure()))
+        .filter(
+            Loan.is_deleted == False,  # noqa: E712
+            Loan.status != LoanStatus.DRAFT,
         )
     )
     if date1 is not None:
         q = q.filter(Loan.approval_date.isnot(None), Loan.approval_date >= date1)
     if date2 is not None:
         q = q.filter(Loan.approval_date.isnot(None), Loan.approval_date <= date2)
-    return _d(q.scalar())
+
+    if with_penalty_only:
+        q = q.filter(ledger.c.penalty > 0)
+    if refunded_between is not None:
+        q = q.filter(LoanClosure.refund_paid_on.between(*refunded_between))
+
+    positions = {}
+    for r in q.all():
+        scheduled, penalty, collected = _d(r.scheduled), _d(r.penalty), _d(r.collected)
+        down, emi_paid = _d(r.down_payment), _d(r.emi_paid)
+        terms = (r.principal, r.interest_rate, r.tenure, down)
+
+        emi_scheduled = max(scheduled - down, _ZERO)
+        toward_emis = min(emi_paid, emi_scheduled)
+        past_schedule = emi_paid - toward_emis
+        penalty_collected = min(past_schedule, penalty)
+
+        unpaid = max(scheduled + penalty - collected, _ZERO)
+        unpaid_penalty = min(unpaid, penalty)
+        unpaid_scheduled = unpaid - unpaid_penalty
+
+        # Unpaid interest is the finance's total interest less what was earned,
+        # so the two never drift apart by a paisa of rounding. Migrated
+        # schedules can differ slightly from the loan's terms; the interest
+        # share of that gap keeps the split in step with the ledger.
+        interest_earned = _interest_on(toward_emis, *terms)
+        emis_by_terms = (
+            calc_total_payable(_d(r.principal), _d(r.interest_rate), r.tenure) - down
+            if r.principal and r.interest_rate is not None and r.tenure
+            else _ZERO
+        )
+        gap = unpaid_scheduled - (emis_by_terms - toward_emis)
+        unpaid_interest = (
+            _interest_on(emis_by_terms, *terms)
+            - interest_earned
+            + _interest_on(gap, *terms)
+        )
+        unpaid_interest = min(max(unpaid_interest, _ZERO), unpaid_scheduled)
+
+        positions[r.id] = _LoanPosition(
+            status=r.status,
+            unpaid_principal=unpaid_scheduled - unpaid_interest,
+            unpaid_interest=unpaid_interest,
+            unpaid_penalty=unpaid_penalty,
+            interest_earned=interest_earned,
+            penalty_charged=penalty,
+            penalty_collected=penalty_collected,
+            overpaid=past_schedule - penalty_collected,
+            refunded=_d(r.refunded),
+            settled=r.closure_type == ClosureType.NEGOTIATED_SETTLEMENT,
+        )
+    return positions
+
+
+def _penalty_income_total(
+    db: Session, date1: Optional[date] = None, date2: Optional[date] = None
+) -> Decimal:
+    """Penalty recognised as income across all loans (see
+    _LoanPosition.penalty_income). Optional approval-date window for the P&L."""
+    positions = _loan_positions(db, date1, date2, with_penalty_only=True)
+    return sum((p.penalty_income for p in positions.values()), _ZERO)
 
 
 def _local_month(column):
@@ -278,8 +523,8 @@ def get_dashboard_summary(db: Session) -> dict:
     )
 
     # --- Source of truth: due_cycles ledger for open loans -------------------
-    # total_due:     scheduled obligation (base_emi + penalty add-ons)
-    # total_received: SUCCESS REGULAR transactions allocated to the cycle
+    # payable:        scheduled EMIs + penalties charged (see _payable_sum)
+    # total_received: SUCCESS transactions allocated to the cycle
     # Outstanding is netted PER LOAN (prepayments offset later shortfalls), not
     # floored per cycle — see _loan_net_outstanding. Summing the per-loan subq
     # keeps this in step with HP Outstanding and the balance sheet.
@@ -349,7 +594,7 @@ def get_loan_portfolio(db: Session) -> dict:
     # it uses the same lifetime definition as the dashboard KPI.
     cycle_totals = (
         db.query(
-            func.coalesce(func.sum(DueCycle.total_due), 0).label("payable"),
+            _payable_sum().label("payable"),
         )
         .join(Loan, Loan.id == DueCycle.loan_id)
         .filter(
@@ -378,8 +623,8 @@ def get_loan_portfolio(db: Session) -> dict:
         "bad_debt_proposed_loans": status_counts.get(LoanStatus.BAD_DEBT_PROPOSED, 0),
         "bad_debt_loans": status_counts.get(LoanStatus.BAD_DEBT, 0),
         "total_principal": total_principal,
-        # Real "payable" = principal + interest + penalty add-ons, sourced
-        # from due_cycles.total_due for currently-open loans.
+        # Real "payable" = principal + interest + penalties, sourced from
+        # due_cycles for currently-open loans.
         "total_payable": _d(cycle_totals.payable if cycle_totals else 0),
         "total_collected": _lifetime_emi_collected(db),
         "total_outstanding": total_outstanding,
@@ -1075,12 +1320,15 @@ def get_monthly_trends(db: Session, months: int = 12) -> dict:
 # --------------------------------------------------
 # DAY REPORT (daily cash book)
 # --------------------------------------------------
+_REFUND_DESCRIPTION = "Refund to customer"
+
+
 def _cash_position_before(db: Session, day: date) -> Decimal:
     """
     Net cash position from system-tracked money movements strictly before `day`:
-    all SUCCESS receipts (REGULAR EMIs + DOWN_PAYMENTs) plus net capital &
-    expense entries (cash_entries), minus all loan disbursements (principal of
-    loans approved before `day`).
+    all SUCCESS receipts (REGULAR EMIs + DOWN_PAYMENTs) and closing charges,
+    plus net capital & expense entries (cash_entries), minus all loan
+    disbursements (principal of loans approved before `day`) and refunds paid.
     """
     receipts = (
         db.query(func.coalesce(func.sum(Transaction.amount), 0))
@@ -1102,7 +1350,14 @@ def _cash_position_before(db: Session, day: date) -> Decimal:
         )
         .scalar()
     )
-    return _d(receipts) - _d(disbursed) + cash_entry_net_before(db, day)
+    last_day = day - timedelta(days=1)
+    return (
+        _d(receipts)
+        + _closing_charges_total(db, date2=last_day)
+        - _d(disbursed)
+        - _refunds_paid_total(db, date2=last_day)
+        + cash_entry_net_before(db, day)
+    )
 
 
 def get_day_report(db: Session, date1: date, date2: date) -> dict:
@@ -1112,10 +1367,12 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
 
     Receipts   = SUCCESS transactions bucketed on effective_payment_date
                  (REGULAR EMIs and DOWN_PAYMENTs both count — a cash book
-                 tracks money in, not just EMI collection), plus CAPITAL_IN /
-                 OTHER_INCOME cash entries on entry_date.
+                 tracks money in, not just EMI collection), plus closing
+                 charges on closure_date and CAPITAL_IN / OTHER_INCOME cash
+                 entries on entry_date.
     Payments   = loan disbursements (principal) bucketed on approval_date,
-                 plus EXPENSE / CAPITAL_OUT cash entries on entry_date.
+                 plus customer refunds on refund_paid_on and EXPENSE /
+                 CAPITAL_OUT cash entries on entry_date.
     Balances   roll forward day to day: closing(d) = opening(d) + receipts(d)
                  − payments(d); opening(date1) is the all-time net position
                  before date1 (see _cash_position_before).
@@ -1185,6 +1442,56 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
             }
         )
 
+    # Money that moved because a loan was closed.
+    closure_rows = (
+        db.query(LoanClosure, Loan, Customer, User)
+        .join(Loan, Loan.id == LoanClosure.loan_id)
+        .join(Customer, Customer.id == Loan.customer_id)
+        .outerjoin(User, User.id == LoanClosure.closed_by_id)
+        .filter(
+            Loan.is_deleted == False,  # noqa: E712
+            *_active_closure(),
+            or_(
+                and_(
+                    LoanClosure.closing_charges > 0,
+                    LoanClosure.closure_date.between(date1, date2),
+                ),
+                LoanClosure.refund_paid_on.between(date1, date2),
+            ),
+        )
+        .order_by(LoanClosure.created_at)
+        .all()
+    )
+    for closure, loan, customer, closed_by in closure_rows:
+        finance = {
+            "loan_id": loan.id,
+            "loan_number": loan.loan_number,
+            "hp_number": loan.hp_number,
+            "customer_id": customer.id,
+            "customer_name": customer.full_name,
+        }
+        if closure.closing_charges > 0 and date1 <= closure.closure_date <= date2:
+            receipts_by_day.setdefault(closure.closure_date, []).append(
+                {
+                    **finance,
+                    "transaction_id": closure.id,
+                    "transaction_type": "CLOSING_CHARGES",
+                    "payment_mode": closure.payment_mode or PaymentMethod.OTHER,
+                    "cycle_number": None,
+                    "collected_by": closed_by.username if closed_by is not None else None,
+                    "amount": _d(closure.closing_charges),
+                    "ta_amount": _ZERO,
+                }
+            )
+        if closure.refund_paid_on and date1 <= closure.refund_paid_on <= date2:
+            payments_by_day.setdefault(closure.refund_paid_on, []).append(
+                {
+                    **finance,
+                    "description": _REFUND_DESCRIPTION,
+                    "amount": _d(closure.refund_due_to_customer),
+                }
+            )
+
     # Capital & expense entries — the non-loan side of the cash book.
     entries_in_by_day: dict[date, list] = {}
     entries_out_by_day: dict[date, list] = {}
@@ -1212,6 +1519,8 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
         "emi": _ZERO,
         "ta": _ZERO,
         "down_payments": _ZERO,
+        "closing_charges": _ZERO,
+        "refunds": _ZERO,
         "capital_in": _ZERO,
         "other_income": _ZERO,
         "expenses": _ZERO,
@@ -1241,6 +1550,19 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
             ),
             _ZERO,
         )
+        day_charges = sum(
+            (
+                r["amount"]
+                for r in receipts
+                if r["transaction_type"] == "CLOSING_CHARGES"
+            ),
+            _ZERO,
+        )
+        day_down_payments = day_receipts - day_entries_in - day_emi - day_charges
+        day_refunds = sum(
+            (p["amount"] for p in payments if p["description"] == _REFUND_DESCRIPTION),
+            _ZERO,
+        )
         # TA (Travelling Allowance) — collected alongside EMIs, reported as its own
         # line like iFinance's "EMI TA"; kept OUT of receipts/emi/position totals.
         day_ta = sum((r["ta_amount"] for r in receipts), _ZERO)
@@ -1261,7 +1583,9 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
         grand["payments"] += day_payments
         grand["emi"] += day_emi
         grand["ta"] += day_ta
-        grand["down_payments"] += day_receipts - day_entries_in - day_emi
+        grand["down_payments"] += day_down_payments
+        grand["closing_charges"] += day_charges
+        grand["refunds"] += day_refunds
 
         days.append(
             {
@@ -1272,7 +1596,9 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
                 "total_payments": day_payments,
                 "emi_collection": day_emi,
                 "ta_collection": day_ta,
-                "down_payments": day_receipts - day_entries_in - day_emi,
+                "down_payments": day_down_payments,
+                "closing_charges": day_charges,
+                "refunds": day_refunds,
                 "receipts": receipts,
                 "payments": payments,
                 "entries_in": entries_in,
@@ -1290,6 +1616,8 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
         "total_emi_collection": grand["emi"],
         "total_ta_collection": grand["ta"],
         "total_down_payments": grand["down_payments"],
+        "total_closing_charges": grand["closing_charges"],
+        "total_refunds": grand["refunds"],
         "total_capital_in": grand["capital_in"],
         "total_other_income": grand["other_income"],
         "total_expenses": grand["expenses"],
@@ -1306,18 +1634,45 @@ def get_day_report(db: Session, date1: date, date2: date) -> dict:
 # --------------------------------------------------
 # RECEIVED INTEREST (interest earned on collections in a window)
 # --------------------------------------------------
-def get_received_interest(db: Session, date1: date, date2: date) -> dict:
+def _interest_received_rows(
+    db: Session, date1: Optional[date] = None, date2: Optional[date] = None
+) -> list[tuple]:
     """
-    Per-loan interest earned on EMI collections inside [date1, date2].
+    (row, paid, interest) per loan with REGULAR SUCCESS collections in the
+    window; either bound may be omitted.
 
-    Loans are flat-rate here, so every collected rupee carries the same
-    interest share: (total_payable − principal) / total_payable, with
-    total_payable from the canonical schedule formula (finance.total_payable).
-    received_interest = paid_in_window × that share, per loan.
-
-    DOWN_PAYMENT transactions are excluded (origination cash, no interest
-    component). Loans missing terms (unapproved drafts) report zero interest.
+    Only money applied to scheduled EMIs carries interest. Whatever a customer
+    pays past the schedule is a penalty or an overpayment, so what was already
+    paid BEFORE the window decides how much of the window's money still counts.
     """
+    in_window = [Transaction.effective_payment_date <= date2] if date2 is not None else []
+    before = literal(_ZERO)
+    paid = func.sum(Transaction.amount)
+    count = func.count(Transaction.id)
+    if date1 is not None:
+        is_before = Transaction.effective_payment_date < date1
+        before = func.coalesce(func.sum(Transaction.amount).filter(is_before), 0)
+        paid = func.sum(Transaction.amount).filter(~is_before)
+        count = func.count(Transaction.id).filter(~is_before)
+
+    ledger = _cycle_ledger_subq(db)
+    downs = _down_payment_subq(db)
+    emis = (
+        db.query(
+            Transaction.loan_id.label("loan_id"),
+            before.label("before"),
+            paid.label("paid"),
+            count.label("txn_count"),
+        )
+        .filter(
+            Transaction.status == TransactionStatus.SUCCESS,
+            Transaction.transaction_type == TransactionType.REGULAR,
+            Transaction.is_deleted == False,  # noqa: E712
+            *in_window,
+        )
+        .group_by(Transaction.loan_id)
+        .subquery()
+    )
     rows = (
         db.query(
             Loan.id,
@@ -1328,35 +1683,46 @@ def get_received_interest(db: Session, date1: date, date2: date) -> dict:
             Loan.tenure,
             Customer.id.label("customer_id"),
             Customer.full_name,
-            func.coalesce(func.sum(Transaction.amount), 0).label("paid"),
-            func.count(Transaction.id).label("txn_count"),
+            emis.c.before,
+            emis.c.paid,
+            emis.c.txn_count,
+            func.coalesce(downs.c.down_payment, 0).label("down_payment"),
+            func.coalesce(ledger.c.scheduled, 0).label("scheduled"),
         )
-        .join(Transaction, Transaction.loan_id == Loan.id)
+        .join(emis, emis.c.loan_id == Loan.id)
         .join(Customer, Customer.id == Loan.customer_id)
-        .filter(
-            Transaction.status == TransactionStatus.SUCCESS,
-            Transaction.transaction_type == TransactionType.REGULAR,
-            Transaction.is_deleted == False,
-            Loan.is_deleted == False,
-            Transaction.effective_payment_date >= date1,
-            Transaction.effective_payment_date <= date2,
-        )
-        .group_by(Loan.id, Customer.id)
+        .outerjoin(ledger, ledger.c.loan_id == Loan.id)
+        .outerjoin(downs, downs.c.loan_id == Loan.id)
+        .filter(Loan.is_deleted == False, emis.c.txn_count > 0)  # noqa: E712
         .order_by(Customer.full_name.asc(), Loan.id.asc())
         .all()
     )
 
-    two_places = Decimal("0.01")
+    out = []
+    for r in rows:
+        paid_before, paid_in = _d(r.before), _d(r.paid)
+        down = _d(r.down_payment)
+        room = max(_d(r.scheduled) - down - paid_before, _ZERO)
+        interest = _interest_on(
+            min(paid_in, room), r.principal, r.interest_rate, r.tenure, down
+        )
+        out.append((r, paid_in, interest))
+    return out
+
+
+def get_received_interest(db: Session, date1: date, date2: date) -> dict:
+    """
+    Per-loan interest earned on EMI collections inside [date1, date2].
+
+    Loans are flat-rate here, so every EMI rupee carries the same interest
+    share (see _interest_on). DOWN_PAYMENT transactions are excluded
+    (origination cash, no interest component), as is money paid past the
+    schedule. Loans missing terms (unapproved drafts) report zero interest.
+    """
     results = []
     total_paid = _ZERO
     total_interest = _ZERO
-    for r in rows:
-        paid = _d(r.paid)
-        interest = _ZERO
-        if r.principal and r.interest_rate is not None and r.tenure:
-            tp = calc_total_payable(_d(r.principal), _d(r.interest_rate), r.tenure)
-            if tp > 0:
-                interest = (paid * (tp - _d(r.principal)) / tp).quantize(two_places)
+    for r, paid, interest in _interest_received_rows(db, date1, date2):
         total_paid += paid
         total_interest += interest
         results.append(
@@ -1395,8 +1761,7 @@ def _open_loan_ledger_rows(
     (Loan, Customer, payable, collected, outstanding).
 
     Same source of truth as the dashboard/portfolio numbers: due_cycles over
-    OPEN_LOAN_STATUSES by default, outstanding floored at 0 per cycle. The
-    balance sheet passes (LoanStatus.BAD_DEBT,) to size write-offs.
+    OPEN_LOAN_STATUSES by default, outstanding netted per loan.
 
     `date1`/`date2` narrow the loan set by approval date — the cohort of
     finances written in that window. The ledger figures stay current: this
@@ -1409,7 +1774,7 @@ def _open_loan_ledger_rows(
     cycle_sub = (
         db.query(
             DueCycle.loan_id.label("loan_id"),
-            func.coalesce(func.sum(DueCycle.total_due), 0).label("payable"),
+            _payable_sum().label("payable"),
             func.coalesce(func.sum(DueCycle.total_received), 0).label("collected"),
             # Net per loan (prepayments offset later shortfalls), not per-cycle
             # floored — see _loan_net_outstanding.
@@ -1497,29 +1862,23 @@ def get_hp_receivable(
     db: Session, date1: Optional[date] = None, date2: Optional[date] = None
 ) -> dict:
     """
-    Per open loan: interest still to be earned = outstanding × the loan's
-    flat-rate interest share (total_payable − principal) / total_payable —
-    the receivable-side mirror of get_received_interest.
+    Per open loan: interest still to be earned, i.e. the interest part of its
+    unpaid EMIs (see _loan_positions) — the receivable-side mirror of
+    get_received_interest. Unpaid penalties carry no interest.
 
     `date1`/`date2` scope to loans approved in that window.
     """
-    two_places = Decimal("0.01")
     results = []
     customer_ids = set()
     total_outstanding = _ZERO
     total_receivable = _ZERO
+    positions = _loan_positions(db, date1, date2)
     for loan, customer, _payable, _collected, outstanding in _open_loan_ledger_rows(
         db, date1=date1, date2=date2
     ):
         customer_ids.add(customer.id)
         outstanding_d = _d(outstanding)
-        receivable = _ZERO
-        if loan.principal and loan.interest_rate is not None and loan.tenure:
-            tp = calc_total_payable(_d(loan.principal), _d(loan.interest_rate), loan.tenure)
-            if tp > 0:
-                receivable = (
-                    outstanding_d * (tp - _d(loan.principal)) / tp
-                ).quantize(two_places)
+        receivable = positions[loan.id].unpaid_interest
         total_outstanding += outstanding_d
         total_receivable += receivable
         results.append(
@@ -1802,43 +2161,12 @@ def get_fee_report(
 def _interest_received_total(
     db: Session, date1: Optional[date] = None, date2: Optional[date] = None
 ) -> tuple[Decimal, Decimal]:
-    """
-    (total_paid, total_interest) over REGULAR SUCCESS collections, applying
-    each loan's flat-rate interest share — the aggregate twin of
-    get_received_interest (which returns the per-loan rows).
-    """
-    q = (
-        db.query(
-            Loan.principal,
-            Loan.interest_rate,
-            Loan.tenure,
-            func.coalesce(func.sum(Transaction.amount), 0).label("paid"),
-        )
-        .join(Transaction, Transaction.loan_id == Loan.id)
-        .filter(
-            Transaction.status == TransactionStatus.SUCCESS,
-            Transaction.transaction_type == TransactionType.REGULAR,
-            Transaction.is_deleted == False,
-            Loan.is_deleted == False,
-        )
+    """(total_paid, total_interest) — the totals of _interest_received_rows."""
+    rows = _interest_received_rows(db, date1, date2)
+    return (
+        sum((paid for _r, paid, _i in rows), _ZERO),
+        sum((interest for _r, _p, interest in rows), _ZERO),
     )
-    if date1 is not None:
-        q = q.filter(Transaction.effective_payment_date >= date1)
-    if date2 is not None:
-        q = q.filter(Transaction.effective_payment_date <= date2)
-    rows = q.group_by(Loan.id).all()
-
-    two_places = Decimal("0.01")
-    total_paid = _ZERO
-    total_interest = _ZERO
-    for r in rows:
-        paid = _d(r.paid)
-        total_paid += paid
-        if r.principal and r.interest_rate is not None and r.tenure:
-            tp = calc_total_payable(_d(r.principal), _d(r.interest_rate), r.tenure)
-            if tp > 0:
-                total_interest += (paid * (tp - _d(r.principal)) / tp).quantize(two_places)
-    return total_paid, total_interest
 
 
 def get_pnl(db: Session, date1: date, date2: date) -> dict:
@@ -1846,11 +2174,13 @@ def get_pnl(db: Session, date1: date, date2: date) -> dict:
     Profit & Loss for [date1, date2].
 
     Income = interest earned on the window's EMI collections (flat-rate share,
-    same rule as Received Interest) + OTHER_INCOME cash entries + fee income +
-    penalty income. Expenses = EXPENSE cash entries, broken down by category.
+    same rule as Received Interest) + OTHER_INCOME cash entries + closing
+    charges + fee income + penalty income. Expenses = EXPENSE cash entries,
+    broken down by category, plus any refund paid beyond what the customer had
+    overpaid. (Returning an overpayment is neither income nor expense.)
     Capital movements and down payments are balance-sheet items, not P&L;
     bad-debt write-offs carry no event date, so they too surface only on the
-    balance sheet.
+    balance sheet, along with principal forgiven in negotiated settlements.
 
     Fee and penalty income are windowed by loan APPROVAL date (the cohort of
     finances written in the window) — fees/penalties have no per-payment event
@@ -1878,7 +2208,26 @@ def get_pnl(db: Session, date1: date, date2: date) -> dict:
         )
         .scalar()
     )
-    total_income = interest_received + ta_income + other_income + fee_income + penalty_income
+    closing_charges = _closing_charges_total(db, date1, date2)
+    total_income = (
+        interest_received
+        + ta_income
+        + other_income
+        + closing_charges
+        + fee_income
+        + penalty_income
+    )
+    expenses_by_category = [
+        {"category": category, "amount": amount}
+        for category, amount in expense_category_sums(db, date1, date2)
+    ]
+    refunded = _loan_positions(db, refunded_between=(date1, date2)).values()
+    refund_cost = sum((p.refund_cost for p in refunded), _ZERO)
+    if refund_cost:
+        expenses += refund_cost
+        expenses_by_category.append(
+            {"category": "Customer refunds beyond overpayments", "amount": refund_cost}
+        )
     return {
         "date1": date1,
         "date2": date2,
@@ -1886,14 +2235,12 @@ def get_pnl(db: Session, date1: date, date2: date) -> dict:
         "interest_received": interest_received,
         "ta_income": ta_income,
         "other_income": other_income,
+        "closing_charges": closing_charges,
         "fee_income": fee_income,
         "penalty_income": penalty_income,
         "total_income": total_income,
         "total_expenses": expenses,
-        "expenses_by_category": [
-            {"category": category, "amount": amount}
-            for category, amount in expense_category_sums(db, date1, date2)
-        ],
+        "expenses_by_category": expenses_by_category,
         "net_profit": total_income - expenses,
     }
 
@@ -1902,69 +2249,57 @@ def get_balance_sheet(db: Session) -> dict:
     """
     Balance sheet as of today (all history).
 
-    Assets = cash in hand (the day report's closing position) + HP outstanding,
-    split into principal receivable and unearned interest by each loan's
-    flat-rate share. Funded by = net capital + retained earnings (interest
-    earned + other income − expenses − bad-debt principal written off) + down
-    payments received + that same unearned interest. Under flat-share
-    accounting the two sides agree exactly; `difference` surfaces whatever
-    per-transaction rounding or data quirks remain instead of hiding them.
+    Assets = cash in hand (the day report's closing position plus retained
+    fees) + HP outstanding, split into principal, unearned interest and penalty.
+    Funded by = net capital + retained earnings (interest, other, closing
+    charge, fee and penalty income − expenses − refunds beyond an overpayment −
+    principal written off or forgiven) + that same unearned interest + money
+    overpaid by customers and not yet refunded, which is owed back to them.
+
+    A down payment is not a funding line: it is cash in, and it already reduces
+    the principal still owed.
+
+    Every loan figure comes from _loan_positions, under which the two sides
+    agree exactly. `difference` surfaces whatever data quirks remain (e.g. a
+    migrated loan closed with unpaid cycles and no closure record) instead of
+    hiding them.
     """
-    two_places = Decimal("0.01")
     today = _today()
     cash_position = _cash_position_before(db, today + timedelta(days=1))
 
-    # Penalty charged per open loan — carved OUT of the receivable before the
-    # flat principal/interest split so a late-payment penalty is not mis-labelled
-    # as principal + interest (that mis-split was the last balance-sheet residual).
-    penalty_by_loan = _penalty_charged_by_loan(db, statuses=OPEN_LOAN_STATUSES)
+    positions = _loan_positions(db).values()
+    open_positions = [p for p in positions if p.status in OPEN_LOAN_STATUSES]
+    receivable_principal = sum((p.unpaid_principal for p in open_positions), _ZERO)
+    unearned_interest = sum((p.unpaid_interest for p in open_positions), _ZERO)
+    penalty_receivable = sum((p.unpaid_penalty for p in open_positions), _ZERO)
+    receivable_total = receivable_principal + unearned_interest + penalty_receivable
 
-    def _split(rows, penalty_map):
-        """(outstanding_total, interest_portion, penalty_out) for ledger rows.
-        The penalty portion still owed (min of the loan's net outstanding and its
-        penalty charged) is carved off and returned separately; only the
-        remaining principal+interest is flat-split by the loan's flat-rate share."""
-        outstanding_total = _ZERO
-        interest_portion = _ZERO
-        penalty_out_total = _ZERO
-        for loan, _customer, _payable, _collected, outstanding in rows:
-            outstanding_d = _d(outstanding)
-            outstanding_total += outstanding_d
-            pen_out = min(outstanding_d, penalty_map.get(loan.id, _ZERO))
-            penalty_out_total += pen_out
-            non_penalty = outstanding_d - pen_out
-            if loan.principal and loan.interest_rate is not None and loan.tenure:
-                tp = calc_total_payable(_d(loan.principal), _d(loan.interest_rate), loan.tenure)
-                if tp > 0:
-                    interest_portion += (
-                        non_penalty * (tp - _d(loan.principal)) / tp
-                    ).quantize(two_places)
-        return outstanding_total, interest_portion, penalty_out_total
-
-    open_rows = _open_loan_ledger_rows(db)
-    receivable_total, unearned_interest, penalty_receivable = _split(open_rows, penalty_by_loan)
-    # Three-way asset split: principal + unearned interest + outstanding penalty.
-    receivable_principal = receivable_total - unearned_interest - penalty_receivable
-
-    # Write-offs: BAD_DEBT loans keep their unpaid cycles; the principal share
-    # is a realised loss, the interest share simply never materialises. Their
-    # penalty is not recognised as income (recognition is open-loans-only), so it
-    # is carved off here too and simply not written off as principal.
-    bad_penalty_by_loan = _penalty_charged_by_loan(db, statuses=(LoanStatus.BAD_DEBT,))
-    bad_total, bad_interest, _bad_penalty = _split(
-        _open_loan_ledger_rows(db, statuses=(LoanStatus.BAD_DEBT,)), bad_penalty_by_loan
+    # Principal that will never come back is a realised loss. The unpaid
+    # interest beside it simply never materialises, and unpaid penalty was
+    # already dropped from income (see _LoanPosition.penalty_income).
+    bad_debt_written_off = sum(
+        (p.unpaid_principal for p in positions if p.status == LoanStatus.BAD_DEBT), _ZERO
     )
-    bad_debt_written_off = bad_total - bad_interest - _bad_penalty
+    settlement_loss = sum(
+        (
+            p.unpaid_principal
+            for p in positions
+            if p.status == LoanStatus.CLOSED and p.settled
+        ),
+        _ZERO,
+    )
 
-    _, interest_earned = _interest_received_total(db)
+    interest_earned = sum((p.interest_earned for p in positions), _ZERO)
+    penalty_income = sum((p.penalty_income for p in positions), _ZERO)
+    customer_overpayments = sum((p.owed_to_customer for p in positions), _ZERO)
+    refund_cost = sum((p.refund_cost for p in positions), _ZERO)
+    closing_charges = _closing_charges_total(db)
     # Fee income: the four one-off charges, recognised at disbursement. They are
     # retained cash (principal is booked out gross while the customer receives
     # principal − fees), so they are added to BOTH cash-in-hand (asset) and
     # retained earnings (funding) — the two move together, keeping the sheet
-    # balanced while making cash and profit accurate. Penalty income: penalty
-    # charged on open loans (already inside the receivable via total_due).
+    # balanced while making cash and profit accurate.
     fee_income = _fee_income_total(db)
-    penalty_income = _penalty_income_total(db)
     cash_in_hand = cash_position + fee_income
 
     sums = cash_entry_type_sums(db)
@@ -1973,29 +2308,23 @@ def get_balance_sheet(db: Session) -> dict:
     other_income = sums.get(CashEntryType.OTHER_INCOME, _ZERO)
     expenses = sums.get(CashEntryType.EXPENSE, _ZERO)
 
-    down_payments = _d(
-        db.query(func.coalesce(func.sum(Transaction.amount), 0))
-        .join(Loan, Loan.id == Transaction.loan_id)
-        .filter(
-            Transaction.status == TransactionStatus.SUCCESS,
-            Transaction.transaction_type == TransactionType.DOWN_PAYMENT,
-            Transaction.is_deleted == False,
-            Loan.is_deleted == False,
-        )
-        .scalar()
-    )
-
     retained_earnings = (
         interest_earned
         + other_income
+        + closing_charges
         + fee_income
         + penalty_income
         - expenses
+        - refund_cost
         - bad_debt_written_off
+        - settlement_loss
     )
     total_assets = cash_in_hand + receivable_total
     total_funded = (
-        (capital_in - capital_out) + retained_earnings + down_payments + unearned_interest
+        (capital_in - capital_out)
+        + retained_earnings
+        + unearned_interest
+        + customer_overpayments
     )
     return {
         "as_of": today,
@@ -2005,18 +2334,21 @@ def get_balance_sheet(db: Session) -> dict:
         "penalty_receivable": penalty_receivable,
         "receivable_total": receivable_total,
         "total_assets": total_assets,
-        "open_loans": len(open_rows),
+        "open_loans": len(open_positions),
         "capital_in": capital_in,
         "capital_out": capital_out,
         "capital_net": capital_in - capital_out,
         "interest_earned": interest_earned,
         "other_income": other_income,
+        "closing_charges": closing_charges,
         "fee_income": fee_income,
         "penalty_income": penalty_income,
         "expenses": expenses,
+        "refund_cost": refund_cost,
         "bad_debt_written_off": bad_debt_written_off,
+        "settlement_loss": settlement_loss,
         "retained_earnings": retained_earnings,
-        "down_payments_received": down_payments,
+        "customer_overpayments": customer_overpayments,
         "total_funded": total_funded,
         "difference": total_assets - total_funded,
     }

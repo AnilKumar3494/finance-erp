@@ -153,13 +153,13 @@ class MonthlyTrends(BaseModel):
 # DAY REPORT (daily cash book)
 # --------------------------------------------------
 class DayReportReceipt(BaseModel):
-    transaction_id: uuid.UUID
+    transaction_id: uuid.UUID   # the closure id for CLOSING_CHARGES
     loan_id: uuid.UUID
     loan_number: str
     hp_number: str | None
     customer_id: uuid.UUID
     customer_name: str
-    transaction_type: str   # REGULAR | DOWN_PAYMENT
+    transaction_type: str   # REGULAR | DOWN_PAYMENT | CLOSING_CHARGES
     payment_mode: str
     cycle_number: int | None
     collected_by: str | None
@@ -197,6 +197,8 @@ class DayReportDay(BaseModel):
     emi_collection: Decimal
     ta_collection: Decimal = Decimal("0")
     down_payments: Decimal
+    closing_charges: Decimal
+    refunds: Decimal
     receipts: list[DayReportReceipt]
     payments: list[DayReportPayment]
     entries_in: list[DayReportEntry]
@@ -215,6 +217,8 @@ class DayReport(BaseModel):
     total_emi_collection: Decimal
     total_ta_collection: Decimal = Decimal("0")
     total_down_payments: Decimal
+    total_closing_charges: Decimal
+    total_refunds: Decimal
     total_capital_in: Decimal
     total_other_income: Decimal
     total_expenses: Decimal
@@ -422,6 +426,7 @@ class PnlReport(BaseModel):
     interest_received: Decimal
     ta_income: Decimal = Decimal("0")
     other_income: Decimal
+    closing_charges: Decimal
     fee_income: Decimal = Decimal("0")
     penalty_income: Decimal = Decimal("0")
     total_income: Decimal
@@ -446,11 +451,14 @@ class BalanceSheetReport(BaseModel):
     capital_net: Decimal
     interest_earned: Decimal
     other_income: Decimal
+    closing_charges: Decimal
     fee_income: Decimal = Decimal("0")
     penalty_income: Decimal = Decimal("0")
     expenses: Decimal
+    refund_cost: Decimal
     bad_debt_written_off: Decimal
+    settlement_loss: Decimal
     retained_earnings: Decimal
-    down_payments_received: Decimal
+    customer_overpayments: Decimal
     total_funded: Decimal
     difference: Decimal
