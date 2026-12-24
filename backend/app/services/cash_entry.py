@@ -9,6 +9,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional
 
+from fastapi import Request
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,7 @@ from app.models.cash_entry import (
     CashEntry,
     CashEntryType,
 )
+from app.utils.audit import write_audit
 
 _ZERO = Decimal("0.00")
 
@@ -25,7 +27,42 @@ def _d(value) -> Decimal:
     return _ZERO if value is None else Decimal(str(value))
 
 
-def create_cash_entry(db: Session, data, user_id: uuid.UUID) -> CashEntry:
+def _audit(
+    db: Session,
+    action: str,
+    entry: CashEntry,
+    user_id: uuid.UUID,
+    request: Optional[Request],
+    *,
+    old: Optional[dict] = None,
+    new: Optional[dict] = None,
+) -> None:
+    """Call BEFORE the commit, so the entry and its history land together."""
+    write_audit(
+        db,
+        action_type=f"CASH_ENTRY_{action}",
+        target_table="cash_entries",
+        record_id=entry.id,
+        user_id=user_id,
+        old_data=old,
+        new_data=new,
+        request=request,
+    )
+
+
+def _snapshot(entry: CashEntry) -> dict:
+    """`notes` is free text and may name people; excluded."""
+    return {
+        "entry_type": entry.entry_type.value,
+        "entry_date": str(entry.entry_date),
+        "amount": str(entry.amount),
+        "category": entry.category,
+    }
+
+
+def create_cash_entry(
+    db: Session, data, user_id: uuid.UUID, request: Optional[Request] = None
+) -> CashEntry:
     entry = CashEntry(
         entry_type=data.entry_type,
         entry_date=data.entry_date,
@@ -36,6 +73,9 @@ def create_cash_entry(db: Session, data, user_id: uuid.UUID) -> CashEntry:
         updated_by_id=user_id,
     )
     db.add(entry)
+    db.flush()
+    db.refresh(entry)
+    _audit(db, "CREATED", entry, user_id, request, new=_snapshot(entry))
     db.commit()
     db.refresh(entry)
     return entry
@@ -49,18 +89,34 @@ def get_cash_entry(db: Session, entry_id: uuid.UUID) -> Optional[CashEntry]:
     )
 
 
-def update_cash_entry(db: Session, entry: CashEntry, data, user_id: uuid.UUID) -> CashEntry:
+def update_cash_entry(
+    db: Session,
+    entry: CashEntry,
+    data,
+    user_id: uuid.UUID,
+    request: Optional[Request] = None,
+) -> CashEntry:
+    old = _snapshot(entry)
     for field in ("entry_type", "entry_date", "amount", "category", "notes"):
         value = getattr(data, field)
         if value is not None:
             setattr(entry, field, value)
     entry.updated_by_id = user_id
+    db.flush()
+    db.refresh(entry)
+    _audit(db, "UPDATED", entry, user_id, request, old=old, new=_snapshot(entry))
     db.commit()
     db.refresh(entry)
     return entry
 
 
-def delete_cash_entry(db: Session, entry: CashEntry, user_id: uuid.UUID) -> None:
+def delete_cash_entry(
+    db: Session,
+    entry: CashEntry,
+    user_id: uuid.UUID,
+    request: Optional[Request] = None,
+) -> None:
+    _audit(db, "DELETED", entry, user_id, request, old=_snapshot(entry))
     entry.soft_delete(user_id)
     db.commit()
 

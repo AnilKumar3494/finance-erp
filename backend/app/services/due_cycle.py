@@ -20,6 +20,7 @@ from app.models.customer import Customer
 from app.models.due_cycle import CycleStatus, DueCycle
 from app.models.loan import Loan, LoanStatus
 from app.services.finance import cycle_due_date, emi_schedule
+from app.utils.time import business_today
 
 # Loan statuses whose cycles can still be collected on — the worklist's universe.
 _COLLECTIBLE_LOAN_STATUSES = (
@@ -70,7 +71,7 @@ def generate_cycles_for_loan(
     )
 
     created: List[DueCycle] = []
-    today = date.today()
+    today = business_today()
 
     for cycle_number in range(1, loan.tenure + 1):
         emi_for_this_cycle = (
@@ -151,7 +152,7 @@ def reanchor_cycles(
         raise ValueError("Cannot re-anchor cycles without a first_emi_date")
 
     cycles = list_cycles_for_loan(db, loan.id)
-    today = date.today()
+    today = business_today()
     for cycle in cycles:
         cycle.due_date = cycle_due_date(loan.first_emi_date, cycle.cycle_number - 1)
         if cycle.cycle_status in _TRANSIENT_CYCLE_STATUSES:

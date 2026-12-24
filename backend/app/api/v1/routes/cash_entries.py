@@ -8,7 +8,7 @@ import uuid
 from datetime import date, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -29,7 +29,6 @@ from app.services.cash_entry import (
     list_cash_entries,
     update_cash_entry,
 )
-from app.utils.audit import write_audit
 from app.utils.time import today_in_tz
 
 router = APIRouter(prefix="/cash-entries", tags=["Cash entries"])
@@ -42,25 +41,12 @@ router = APIRouter(prefix="/cash-entries", tags=["Cash entries"])
     summary="Record a capital/expense entry",
 )
 def create_entry(
+    request: Request,
     payload: CashEntryCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    entry = create_cash_entry(db, payload, current_user.id)
-    write_audit(
-        db,
-        action_type="CASH_ENTRY_CREATED",
-        target_table="cash_entries",
-        record_id=entry.id,
-        user_id=current_user.id,
-        new_data={
-            "entry_type": entry.entry_type.value,
-            "entry_date": str(entry.entry_date),
-            "amount": str(entry.amount),
-            "category": entry.category,
-        },
-    )
-    return entry
+    return create_cash_entry(db, payload, current_user.id, request)
 
 
 @router.get(
@@ -89,6 +75,7 @@ def list_entries(
     summary="Edit a capital/expense entry",
 )
 def update_entry(
+    request: Request,
     entry_id: uuid.UUID,
     payload: CashEntryUpdate,
     db: Session = Depends(get_db),
@@ -97,28 +84,7 @@ def update_entry(
     entry = get_cash_entry(db, entry_id)
     if entry is None:
         raise HTTPException(status_code=404, detail="Cash entry not found.")
-    old = {
-        "entry_type": entry.entry_type.value,
-        "entry_date": str(entry.entry_date),
-        "amount": str(entry.amount),
-        "category": entry.category,
-    }
-    entry = update_cash_entry(db, entry, payload, current_user.id)
-    write_audit(
-        db,
-        action_type="CASH_ENTRY_UPDATED",
-        target_table="cash_entries",
-        record_id=entry.id,
-        user_id=current_user.id,
-        old_data=old,
-        new_data={
-            "entry_type": entry.entry_type.value,
-            "entry_date": str(entry.entry_date),
-            "amount": str(entry.amount),
-            "category": entry.category,
-        },
-    )
-    return entry
+    return update_cash_entry(db, entry, payload, current_user.id, request)
 
 
 @router.delete(
@@ -127,6 +93,7 @@ def update_entry(
     summary="Delete a capital/expense entry",
 )
 def delete_entry(
+    request: Request,
     entry_id: uuid.UUID,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
@@ -134,16 +101,4 @@ def delete_entry(
     entry = get_cash_entry(db, entry_id)
     if entry is None:
         raise HTTPException(status_code=404, detail="Cash entry not found.")
-    delete_cash_entry(db, entry, current_user.id)
-    write_audit(
-        db,
-        action_type="CASH_ENTRY_DELETED",
-        target_table="cash_entries",
-        record_id=entry.id,
-        user_id=current_user.id,
-        old_data={
-            "entry_type": entry.entry_type.value,
-            "entry_date": str(entry.entry_date),
-            "amount": str(entry.amount),
-        },
-    )
+    delete_cash_entry(db, entry, current_user.id, request)
