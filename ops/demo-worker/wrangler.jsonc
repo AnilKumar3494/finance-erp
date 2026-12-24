@@ -1,0 +1,14 @@
+// Public demo at demofinance-erp.simple-solutions.fyi. Deploy: ./build.sh && npx wrangler@4 deploy
+{
+  "name": "demofinance-erp",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": false,
+  "vars": { "BACKEND_URL": "https://finerp-demo-api.onrender.com" },
+  "routes": [{ "pattern": "demofinance-erp.simple-solutions.fyi", "custom_domain": true }],
+  "assets": {
+    "directory": "./web",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  }
+}
