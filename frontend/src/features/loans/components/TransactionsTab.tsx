@@ -388,6 +388,17 @@ interface RowActions {
   acting: boolean
 }
 
+// TA collected on top of the payment, and whose it is.
+function TaNote({ txn }: { txn: TransactionResponse }) {
+  if (!(Number(txn.ta_amount) > 0)) return null
+  return (
+    <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+      + TA {fmtINR(Number(txn.ta_amount))} ·{' '}
+      {txn.ta_kept_by_collector ? 'taken by employee' : 'business money'}
+    </Typography>
+  )
+}
+
 function TxnStatusChip({ status }: { status: TransactionStatus }) {
   const meta = TXN_STATUS_META[status]
   return <Chip size="small" label={meta.label} color={meta.color} sx={{ fontWeight: 500 }} />
@@ -699,7 +710,10 @@ function DesktopTable({
                   })}
                 >
                   <TableCell>{fmtDate(t.effective_payment_date)}</TableCell>
-                  <TableCell align="right">{fmtINR(Number(t.amount))}</TableCell>
+                  <TableCell align="right">
+                    {fmtINR(Number(t.amount))}
+                    <TaNote txn={t} />
+                  </TableCell>
                   <TableCell>{PAYMENT_METHOD_LABELS[t.payment_mode]}</TableCell>
                   <TableCell>
                     <CycleCell txn={t} cyclesById={cyclesById} />
@@ -813,6 +827,7 @@ function MobileCards({
               </Typography>
               <TxnStatusChip status={t.status} />
             </Stack>
+            <TaNote txn={t} />
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
               {fmtDate(t.effective_payment_date)} · {PAYMENT_METHOD_LABELS[t.payment_mode]} ·{' '}
               {TXN_TYPE_LABELS[t.transaction_type]}

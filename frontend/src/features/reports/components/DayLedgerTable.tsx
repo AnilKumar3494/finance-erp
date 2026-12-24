@@ -184,7 +184,7 @@ export function PositionNote() {
   return (
     <Box sx={{ mt: 1 }}>
       <Typography variant="caption" color="text.secondary">
-        Position = collections + TA handed in + closing charges + capital &amp; other income − finance disbursed −
+        Position = collections + TA marked as business money + closing charges + capital &amp; other income − finance disbursed −
         customer refunds − expenses &amp; withdrawals, cumulative since the first record. Record non-loan
         movements under Reports → Capital &amp; Expenses.
       </Typography>

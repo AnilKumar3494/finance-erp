@@ -23,6 +23,7 @@ import { PaymentMethod } from '@/schemas/enums'
 import { fmtDate, fmtINR } from '@/lib/format'
 import { optionalDate } from '@/schemas/primitives'
 import { PAYMENT_METHOD_LABELS } from '../paymentMethodLabels'
+import { TaOwnerSwitch } from './TaOwnerSwitch'
 
 function mapErr(error: unknown): string {
   if (error instanceof AxiosError) {
@@ -42,7 +43,7 @@ function mapErr(error: unknown): string {
 interface FormValues {
   amount: string
   ta_amount: string
-  ta_owner: '' | 'BUSINESS' | 'EMPLOYEE'
+  ta_taken: boolean
   payment_mode: PaymentMethod
   effective_payment_date: Dayjs | null
   due_cycle_id: string
@@ -62,16 +63,13 @@ const Schema = z.object({
     const n = Number(s.trim())
     return Number.isFinite(n) && n >= 0
   }, 'Enter a valid TA amount (0 or more)'),
-  ta_owner: z.enum(['', 'BUSINESS', 'EMPLOYEE']),
+  ta_taken: z.boolean(),
   payment_mode: PaymentMethod,
   effective_payment_date: optionalDate,
   due_cycle_id: z
     .string()
     .min(1, 'Pick a cycle to apply this payment to'),
   notes: z.string(),
-}).refine((v) => !hasTa(v.ta_amount) || v.ta_owner !== '', {
-  path: ['ta_owner'],
-  message: 'Choose where the TA goes',
 })
 
 export function RecordPaymentDialog({
@@ -116,7 +114,7 @@ export function RecordPaymentDialog({
     () => ({
       amount: defaultAmount,
       ta_amount: '',
-      ta_owner: '',
+      ta_taken: true,
       payment_mode: 'CASH',
       effective_payment_date: dayjs(),
       due_cycle_id: seededCycleId,
@@ -185,7 +183,7 @@ export function RecordPaymentDialog({
       loan_id: loanId,
       amount: v.amount.trim(),
       ta_amount: v.ta_amount.trim() === '' ? undefined : v.ta_amount.trim(),
-      ta_kept_by_collector: hasTa(v.ta_amount) ? v.ta_owner === 'EMPLOYEE' : undefined,
+      ta_kept_by_collector: hasTa(v.ta_amount) ? v.ta_taken : undefined,
       payment_mode: v.payment_mode,
       // Cycle is required (zod-validated) so v.due_cycle_id is always a real
       // UUID by the time we get here.
@@ -251,28 +249,9 @@ export function RecordPaymentDialog({
             {showTaOwner && (
               <Controller
                 control={control}
-                name="ta_owner"
-                render={({ field, fieldState }) => (
-                  <Input
-                    select
-                    id="rp_ta_owner"
-                    label="Where does the TA go?"
-                    required
-                    hint={
-                      field.value === 'BUSINESS'
-                        ? 'Counted as cash received and as income.'
-                        : field.value === 'EMPLOYEE'
-                          ? 'Noted on this payment only. Not counted as business cash or income.'
-                          : undefined
-                    }
-                    value={field.value}
-                    onChange={field.onChange}
-                    onBlur={field.onBlur}
-                    error={fieldState.error?.message}
-                  >
-                    <MenuItem value="BUSINESS">Business money</MenuItem>
-                    <MenuItem value="EMPLOYEE">Kept by the employee</MenuItem>
-                  </Input>
+                name="ta_taken"
+                render={({ field }) => (
+                  <TaOwnerSwitch id="rp_ta_taken" taken={field.value} onChange={field.onChange} />
                 )}
               />
             )}

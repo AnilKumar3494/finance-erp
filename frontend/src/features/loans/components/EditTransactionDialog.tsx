@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react'
-import { Controller, useForm } from 'react-hook-form'
+import { Controller, useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import dayjs, { type Dayjs } from 'dayjs'
 import { z } from 'zod'
@@ -24,8 +24,9 @@ import { PaymentMethod } from '@/schemas/enums'
 import { fmtDate, fmtINR } from '@/lib/format'
 import { optionalDate } from '@/schemas/primitives'
 import { PAYMENT_METHOD_LABELS } from '../paymentMethodLabels'
+import { TaOwnerSwitch } from './TaOwnerSwitch'
 
-// Edit any field of an existing transaction — cycle, amount, payment mode,
+// Edit any field of an existing transaction — cycle, amount, TA, payment mode,
 // effective date, notes. Submitting sends only the fields that actually
 // changed (a diff against the original), so an "edit note only" call is one
 // patched field on the server and audit log.
@@ -38,17 +39,26 @@ import { PAYMENT_METHOD_LABELS } from '../paymentMethodLabels'
 
 interface FormValues {
   amount: string
+  ta_amount: string
+  ta_taken: boolean
   payment_mode: PaymentMethod
   effective_payment_date: Dayjs | null
   due_cycle_id: string
   notes: string
 }
 
+const hasTa = (s: string) => Number(s.trim()) > 0
+
 const Schema = z.object({
   amount: z.string().refine((s) => {
     const n = Number(s.trim())
     return s.trim() !== '' && Number.isFinite(n) && n > 0
   }, 'Enter a valid amount greater than 0'),
+  ta_amount: z.string().refine((s) => {
+    const n = Number(s.trim())
+    return Number.isFinite(n) && n >= 0
+  }, 'Enter a valid TA amount (0 or more)'),
+  ta_taken: z.boolean(),
   payment_mode: PaymentMethod,
   effective_payment_date: optionalDate,
   // A legacy NULL-cycle transaction shows here as an empty default. Saving
@@ -84,6 +94,8 @@ export function EditTransactionDialog({
   const defaults = useMemo<FormValues>(
     () => ({
       amount: txn?.amount ?? '',
+      ta_amount: hasTa(txn?.ta_amount ?? '') ? (txn?.ta_amount ?? '') : '',
+      ta_taken: hasTa(txn?.ta_amount ?? '') ? (txn?.ta_kept_by_collector ?? true) : true,
       payment_mode: (txn?.payment_mode as PaymentMethod) ?? 'CASH',
       effective_payment_date: txn?.effective_payment_date
         ? dayjs(txn.effective_payment_date)
@@ -101,6 +113,8 @@ export function EditTransactionDialog({
     reset,
     formState: { errors },
   } = useForm<FormValues>({ resolver: zodResolver(Schema), defaultValues: defaults })
+
+  const showTaOwner = hasTa(useWatch({ control, name: 'ta_amount' }))
 
   // Re-seed each time the dialog opens. See the dialog-bug fix in commit
   // 5a6c7ae for why the mutation object is intentionally NOT in the deps.
@@ -120,6 +134,11 @@ export function EditTransactionDialog({
 
     const trimmedAmount = v.amount.trim()
     if (trimmedAmount !== txn.amount) patch.amount = trimmedAmount
+    const newTa = v.ta_amount.trim() || '0'
+    if (Number(newTa) !== Number(txn.ta_amount)) patch.ta_amount = newTa
+    if (hasTa(newTa) && (v.ta_taken !== txn.ta_kept_by_collector || !hasTa(txn.ta_amount))) {
+      patch.ta_kept_by_collector = v.ta_taken
+    }
     if (v.payment_mode !== txn.payment_mode) patch.payment_mode = v.payment_mode
 
     const newDate = v.effective_payment_date
@@ -182,6 +201,25 @@ export function EditTransactionDialog({
               {...register('amount')}
               error={errors.amount?.message}
             />
+
+            <Input
+              id="et_ta"
+              label="TA (Travelling Allowance)"
+              inputMode="decimal"
+              placeholder="Optional — e.g. 200"
+              {...register('ta_amount')}
+              error={errors.ta_amount?.message}
+            />
+
+            {showTaOwner && (
+              <Controller
+                control={control}
+                name="ta_taken"
+                render={({ field }) => (
+                  <TaOwnerSwitch id="et_ta_taken" taken={field.value} onChange={field.onChange} />
+                )}
+              />
+            )}
 
             <Controller
               control={control}

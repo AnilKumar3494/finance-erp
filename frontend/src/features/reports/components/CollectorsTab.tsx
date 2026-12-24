@@ -88,7 +88,7 @@ export function CollectorsTab() {
               <KpiCard
                 label="TA collected"
                 value={inr(report.total_ta)}
-                hint={`On top of EMIs · ${inr(report.total_ta_kept)} kept by employees`}
+                hint={`On top of EMIs · ${inr(report.total_ta_kept)} taken by employees`}
               />
               <KpiCard label="Collectors active" value={String(report.results.length)} />
             </Box>
@@ -109,7 +109,7 @@ export function CollectorsTab() {
                         <TableCell align="right" sx={{ fontWeight: 700 }}>Receipts</TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700 }}>Collected</TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700 }}>TA</TableCell>
-                        <TableCell align="right" sx={{ fontWeight: 700 }}>TA kept</TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700 }}>TA taken by employee</TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700 }}>Cash</TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700 }}>GPay</TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700 }}>PhonePe</TableCell>
