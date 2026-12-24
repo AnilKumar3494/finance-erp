@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
+from app.models.transaction import PaymentMethod
 
 if TYPE_CHECKING:
     from app.models.document import Document
@@ -91,6 +92,12 @@ class LoanClosure(Base):
     )
     waiver_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+    # How the money received at closing (settlement and/or closing charges)
+    # came in. NULL when nothing was received, and on closures before 026.
+    payment_mode: Mapped[Optional[PaymentMethod]] = mapped_column(
+        Enum(PaymentMethod, name="payment_method", create_type=False), nullable=True
+    )
+
     final_settlement_amount: Mapped[Decimal] = mapped_column(
         Numeric(15, 2), nullable=False
     )
@@ -107,7 +114,11 @@ class LoanClosure(Base):
         Numeric(15, 2), nullable=False, default=Decimal("0.00"), server_default="0.00"
     )
 
+    # Legacy free text, no longer written — refund_paid_on is the truth.
     refund_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+
+    # The day the refund was handed over (cash book date). NULL = still owed.
+    refund_paid_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
 
     closure_date: Mapped[date] = mapped_column(Date, nullable=False)
 

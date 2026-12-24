@@ -15,6 +15,7 @@ from app.models.customer import Customer
 from app.models.due_cycle import CycleStatus, DueCycle
 from app.models.loan import Loan, LoanStatus
 from app.models.transaction import (
+    PaymentMethod,
     PunctualityStatus,
     Transaction,
     TransactionStatus,
@@ -626,6 +627,56 @@ def confirm_transaction(
     db.commit()
     db.refresh(transaction)
 
+    return transaction
+
+
+# --------------------------------------------------
+# SETTLEMENT (money received while closing a loan)
+# --------------------------------------------------
+def record_settlement_payment(
+    db: Session,
+    loan: Loan,
+    *,
+    amount: Decimal,
+    payment_mode: PaymentMethod,
+    paid_on: date,
+    received_by: uuid.UUID,
+    request: Optional[Request] = None,
+) -> Transaction:
+    """
+    Record the money that settles a loan as an already-confirmed payment: the
+    admin closing the loan is the one attesting it was received. Without this
+    the cash never reaches the cash book.
+
+    Caller holds the loan lock and commits, so the payment and the closure land
+    together or not at all.
+    """
+    cycle = find_target_cycle_for_payment(db, loan.id, paid_on)
+    transaction = Transaction(
+        loan_id=loan.id,
+        amount=amount,
+        payment_mode=payment_mode,
+        notes="Final settlement on loan closure",
+        status=TransactionStatus.SUCCESS,
+        collected_by_id=received_by,
+        created_by_id=received_by,
+        effective_payment_date=paid_on,
+        punctuality_status=PunctualityStatus.AWAITING_REVIEW,
+        due_cycle_id=cycle.id if cycle else None,
+    )
+    db.add(transaction)
+    db.flush()
+    if cycle is not None:
+        recompute_cycle_totals(db, cycle)
+    write_audit(
+        db,
+        action_type="TRANSACTION_CREATE",
+        target_table="transactions",
+        record_id=transaction.id,
+        user_id=received_by,
+        new_data=_txn_audit_snapshot(transaction),
+        request=request,
+    )
     return transaction
 
 

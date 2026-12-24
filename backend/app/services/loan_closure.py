@@ -13,11 +13,20 @@ from typing import Optional
 from fastapi import Request
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.loan import Loan, LoanStatus
 from app.models.loan_closure import ClosureType, LoanClosure
 from app.schemas.loan_closure import LoanCloseRequest
-from app.services.transaction import get_loan_transaction_summary
+from app.services.transaction import (
+    get_loan_transaction_summary,
+    record_settlement_payment,
+)
 from app.utils.audit import write_audit
+from app.utils.time import today_in_tz
+
+
+def _iso(d: Optional[date]) -> Optional[str]:
+    return d.isoformat() if d else None
 
 
 # Loan statuses from which closure is allowed.
@@ -43,7 +52,8 @@ def close_loan(
       - Loan must be in one of: ACTIVE, AWAITING_CLOSURE, BAD_DEBT_PROPOSED.
       - NORMAL_TENURE / EARLY_FORECLOSURE require outstanding == 0.
       - NEGOTIATED_SETTLEMENT may have outstanding > 0; amount_written_off
-        must equal outstanding - final_settlement_amount.
+        must equal outstanding - final_settlement_amount. The settlement
+        amount is recorded as a payment dated closure_date.
       - WRITE_OFF: amount_written_off must equal current outstanding; goes
         to BAD_DEBT terminal state.
       - At most one active (non-superseded, non-deleted) closure per loan
@@ -66,6 +76,12 @@ def close_loan(
 
     summary = get_loan_transaction_summary(db, loan)
     outstanding: Decimal = summary["outstanding"]
+
+    # The closure date is also the cash-book date of any money that moves here.
+    today = today_in_tz(settings.REPORTS_TIMEZONE)
+    closed_on = data.closure_date or today
+    if closed_on > today:
+        raise ValueError("Closure date cannot be in the future")
 
     # Validate per closure_type.
     if data.closure_type in (ClosureType.NORMAL_TENURE, ClosureType.EARLY_FORECLOSURE):
@@ -95,6 +111,16 @@ def close_loan(
                 f"outstanding ({outstanding}) - final_settlement_amount "
                 f"({data.final_settlement_amount}) = {expected_writeoff}"
             )
+        if data.final_settlement_amount > 0:
+            record_settlement_payment(
+                db,
+                loan,
+                amount=data.final_settlement_amount,
+                payment_mode=data.payment_mode,
+                paid_on=closed_on,
+                received_by=closed_by,
+                request=request,
+            )
         new_status = LoanStatus.CLOSED
 
     elif data.closure_type == ClosureType.WRITE_OFF:
@@ -119,12 +145,13 @@ def close_loan(
         ),
         charge_waived=data.charge_waived,
         waiver_reason=data.waiver_reason,
+        payment_mode=data.payment_mode if data.receives_money else None,
         final_settlement_amount=data.final_settlement_amount,
         outstanding_at_closure=outstanding,
         amount_written_off=data.amount_written_off,
         refund_due_to_customer=data.refund_due_to_customer,
-        refund_status=data.refund_status,
-        closure_date=data.closure_date or date.today(),
+        refund_paid_on=closed_on if data.refund_paid else None,
+        closure_date=closed_on,
         noc_issued=data.noc_issued,
         noc_reference=data.noc_reference,
         closure_remarks=data.closure_remarks,
@@ -161,8 +188,49 @@ def close_loan(
             "closing_charges": str(closure.closing_charges),
             "charge_waived": closure.charge_waived,
             "refund_due_to_customer": str(closure.refund_due_to_customer),
+            "refund_paid_on": _iso(closure.refund_paid_on),
             "noc_issued": closure.noc_issued,
             "closure_date": closure.closure_date.isoformat(),
+        },
+        request=request,
+    )
+    return closure
+
+
+def set_refund_paid(
+    db: Session,
+    loan: Loan,
+    paid_on: Optional[date],
+    user_id: uuid.UUID,
+    request: Optional[Request] = None,
+) -> LoanClosure:
+    """
+    Record the day a closed loan's refund was handed to the customer, which is
+    what takes it out of the cash book. None undoes that. Caller holds the loan
+    lock and commits.
+    """
+    closure = get_active_closure_for_loan(db, loan.id)
+    if closure is None or closure.refund_due_to_customer <= 0:
+        raise ValueError("This loan has no refund due to the customer")
+    if paid_on is not None:
+        if paid_on > today_in_tz(settings.REPORTS_TIMEZONE):
+            raise ValueError("Refund date cannot be in the future")
+        if paid_on < closure.closure_date:
+            raise ValueError("Refund date cannot be before the closure date")
+
+    before = closure.refund_paid_on
+    closure.refund_paid_on = paid_on
+    closure.updated_by_id = user_id
+    write_audit(
+        db,
+        action_type="LOAN_REFUND_UPDATE",
+        target_table="loan_closures",
+        record_id=closure.id,
+        user_id=user_id,
+        old_data={"refund_paid_on": _iso(before)},
+        new_data={
+            "refund_paid_on": _iso(paid_on),
+            "refund_due_to_customer": str(closure.refund_due_to_customer),
         },
         request=request,
     )

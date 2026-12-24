@@ -13,7 +13,7 @@ import MenuItem from '@mui/material/MenuItem'
 import Stack from '@mui/material/Stack'
 import Typography from '@mui/material/Typography'
 
-import { useApproveLoan, type LoanResponse } from '@/api/queries/loans'
+import { useApproveLoan, useLoanClosure, type LoanResponse } from '@/api/queries/loans'
 import {
   useOpenBadDebtProposal,
   useProposeBadDebt,
@@ -29,6 +29,7 @@ import { PAYMENT_METHOD_LABELS } from '../paymentMethodLabels'
 import { computeApprovalGaps, type ApprovalSectionKey } from '../approvalReadiness'
 import { DocScoreSummary } from './DocScoreSummary'
 import { CloseAction } from './CloseLoanAction'
+import { RefundAction } from './RefundAction'
 
 function mapActionError(error: unknown): string {
   if (error instanceof AxiosError) {
@@ -84,7 +85,12 @@ export function LoanActions({
       loan.status === 'AWAITING_CLOSURE' ||
       loan.status === 'BAD_DEBT_PROPOSED')
 
+  const isClosed = loan.status === 'CLOSED' || loan.status === 'BAD_DEBT'
+  const { data: closure } = useLoanClosure(loan.id, isAdmin && isClosed)
+  const showRefund = isClosed && Number(closure?.refund_due_to_customer ?? 0) > 0
+
   const actions = [
+    showRefund && closure && <RefundAction key="refund" closure={closure} />,
     showApprove && <ApproveAction key="approve" loan={loan} onGuide={onGuideSection} />,
     showReview && <ReviewAction key="review" loan={loan} />,
     showClose && <CloseAction key="close" loan={loan} />,

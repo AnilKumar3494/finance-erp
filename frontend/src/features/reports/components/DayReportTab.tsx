@@ -73,13 +73,13 @@ export function DayReportTab() {
                 <KpiCard
                   label="Receipts"
                   value={inr(report.total_receipts)}
-                  hint={`EMI ${inr(report.total_emi_collection)} · TA ${inr(report.total_ta_collection)} · Down ${inr(report.total_down_payments)} · Capital+income ${fmtINR(Number(report.total_capital_in) + Number(report.total_other_income))}`}
+                  hint={`EMI ${inr(report.total_emi_collection)} · TA ${inr(report.total_ta_collection)} · Down ${inr(report.total_down_payments)} · Closing charges ${inr(report.total_closing_charges)} · Capital+income ${fmtINR(Number(report.total_capital_in) + Number(report.total_other_income))}`}
                   accent="success.main"
                 />
                 <KpiCard
                   label="Payments out"
                   value={inr(report.total_payments)}
-                  hint={`Financed ${fmtINR(Number(report.total_payments) - Number(report.total_expenses) - Number(report.total_capital_out))} · Expenses+withdrawals ${fmtINR(Number(report.total_expenses) + Number(report.total_capital_out))}`}
+                  hint={`Financed ${fmtINR(Number(report.total_payments) - Number(report.total_refunds) - Number(report.total_expenses) - Number(report.total_capital_out))} · Refunds ${inr(report.total_refunds)} · Expenses+withdrawals ${fmtINR(Number(report.total_expenses) + Number(report.total_capital_out))}`}
                   accent="error.main"
                 />
                 <KpiCard label="Opening position" value={inr(report.opening_balance)} />

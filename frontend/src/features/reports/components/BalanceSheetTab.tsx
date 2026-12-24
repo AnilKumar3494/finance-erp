@@ -42,13 +42,16 @@ function computeView(r: BalanceSheetReport, showFees: boolean, showPenalties: bo
   const retained =
     Number(r.interest_earned) +
     Number(r.other_income) +
+    Number(r.closing_charges) +
     feeInc +
     penInc -
     Number(r.expenses) -
-    Number(r.bad_debt_written_off)
+    Number(r.refund_cost) -
+    Number(r.bad_debt_written_off) -
+    Number(r.settlement_loss)
   const totalAssets = cash + Number(r.receivable_total)
   const totalFunded =
-    Number(r.capital_net) + retained + Number(r.down_payments_received) + Number(r.unearned_interest)
+    Number(r.capital_net) + retained + Number(r.unearned_interest) + Number(r.customer_overpayments)
   return {
     cash,
     receivablePrincipal,
@@ -107,15 +110,18 @@ function exportCsv(report: BalanceSheetReport, v: SheetView) {
       ['Funded by', 'Capital (net)', report.capital_net],
       ['Funded by', 'Interest earned to date', report.interest_earned],
       ['Funded by', 'Other income to date', report.other_income],
+      ['Funded by', 'Closing charges to date', report.closing_charges],
       ...(v.showFees ? [['Funded by', 'Fee income to date', String(v.feeIncome)]] : []),
       ...(v.showPenalties
         ? [['Funded by', 'Penalty income to date', String(v.penaltyIncome)]]
         : []),
       ['Funded by', 'Expenses to date', report.expenses],
+      ['Funded by', 'Customer refunds beyond overpayments', report.refund_cost],
       ['Funded by', 'Bad debt written off', report.bad_debt_written_off],
+      ['Funded by', 'Principal forgiven in settlements', report.settlement_loss],
       ['Funded by', 'Retained earnings', String(v.retained)],
-      ['Funded by', 'Down payments received', report.down_payments_received],
       ['Funded by', 'Unearned interest (in receivables)', report.unearned_interest],
+      ['Funded by', 'Customer overpayments (owed back)', report.customer_overpayments],
       ['Funded by', 'Total funded', String(v.totalFunded)],
       ['Funded by', 'Unreconciled difference', String(v.difference)],
     ],
@@ -150,6 +156,7 @@ function exportPdf(report: BalanceSheetReport, v: SheetView, orgName: string) {
           { label: 'Capital (net)', value: pdfINR(report.capital_net) },
           { label: 'Interest earned to date', value: pdfINR(report.interest_earned), indent: true },
           { label: 'Other income to date', value: pdfINR(report.other_income), indent: true },
+          { label: 'Closing charges to date', value: pdfINR(report.closing_charges), indent: true },
           ...(v.showFees
             ? [{ label: 'Fee income to date', value: pdfINR(v.feeIncome), indent: true }]
             : []),
@@ -157,10 +164,12 @@ function exportPdf(report: BalanceSheetReport, v: SheetView, orgName: string) {
             ? [{ label: 'Penalty income to date', value: pdfINR(v.penaltyIncome), indent: true }]
             : []),
           { label: 'Less: expenses to date', value: pdfINR(-Number(report.expenses)), indent: true },
+          { label: 'Less: customer refunds beyond overpayments', value: pdfINR(-Number(report.refund_cost)), indent: true },
           { label: 'Less: bad debt written off', value: pdfINR(-Number(report.bad_debt_written_off)), indent: true },
+          { label: 'Less: principal forgiven in settlements', value: pdfINR(-Number(report.settlement_loss)), indent: true },
           { label: 'Retained earnings', value: pdfINR(v.retained) },
-          { label: 'Down payments received', value: pdfINR(report.down_payments_received) },
           { label: 'Unearned interest (in receivables)', value: pdfINR(report.unearned_interest) },
+          { label: 'Customer overpayments (owed back)', value: pdfINR(report.customer_overpayments) },
           { label: 'TOTAL', value: pdfINR(v.totalFunded), bold: true },
           ...(Math.round(v.difference * 100) !== 0
             ? [{ label: 'Unreconciled difference', value: pdfINR(v.difference) }]
@@ -178,8 +187,8 @@ function exportPdf(report: BalanceSheetReport, v: SheetView, orgName: string) {
 
 /**
  * Balance Sheet — the as-of-today position. Assets (cash + HP receivables)
- * against how they are funded (capital, retained earnings, down payments,
- * unearned interest). Under flat-rate share accounting the two sides agree;
+ * against how they are funded (capital, retained earnings, unearned interest,
+ * customer overpayments). Under flat-rate share accounting the two sides agree;
  * any residual (rounding, waived cycles) is shown as an explicit difference
  * line rather than hidden.
  */
@@ -277,6 +286,7 @@ export function BalanceSheetTab() {
                     <Line label="Capital (net)" value={report.capital_net} />
                     <Line label="Interest earned to date" value={report.interest_earned} indent />
                     <Line label="Other income to date" value={report.other_income} indent />
+                    <Line label="Closing charges to date" value={report.closing_charges} indent />
                     {showFees && (
                       <Line label="Fee income to date" value={String(view.feeIncome)} indent />
                     )}
@@ -284,10 +294,23 @@ export function BalanceSheetTab() {
                       <Line label="Penalty income to date" value={String(view.penaltyIncome)} indent />
                     )}
                     <Line label="Less: expenses to date" value={neg(report.expenses)} indent />
+                    <Line
+                      label="Less: customer refunds beyond overpayments"
+                      value={neg(report.refund_cost)}
+                      indent
+                    />
                     <Line label="Less: bad debt written off" value={neg(report.bad_debt_written_off)} indent />
+                    <Line
+                      label="Less: principal forgiven in settlements"
+                      value={neg(report.settlement_loss)}
+                      indent
+                    />
                     <Line label="Retained earnings" value={String(view.retained)} />
-                    <Line label="Down payments received" value={report.down_payments_received} />
                     <Line label="Unearned interest (in receivables)" value={report.unearned_interest} />
+                    <Line
+                      label="Customer overpayments (owed back)"
+                      value={report.customer_overpayments}
+                    />
                     <Line label="TOTAL" value={String(view.totalFunded)} bold />
                     {Math.round(view.difference * 100) !== 0 && (
                       <Line
@@ -305,8 +328,9 @@ export function BalanceSheetTab() {
           <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 900 }}>
             Cash in hand is the running cash-book position plus retained fees. Receivables split each
             open finance&apos;s outstanding into principal, unearned interest, and outstanding
-            penalty. Retained earnings = interest + other income + fee income + penalty income −
-            expenses − bad-debt principal written off. Fees and penalties are recognised when
+            penalty. Retained earnings = interest + other income + closing charges + fee income + penalty income −
+            expenses − principal written off or forgiven in settlements. Down payments count as cash
+            and reduce the principal still owed. Fees and penalties are recognised when
             charged; use the switches above to drop either — the amount then leaves income (and
             cash, for fees) and any residual re-appears as the unreconciled difference. If cash in
             hand looks too negative, record your opening capital under Reports → Capital &amp;

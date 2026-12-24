@@ -206,6 +206,7 @@ export const loanKeys = {
   details: () => [...loanKeys.all, 'detail'] as const,
   detail: (id: string) => [...loanKeys.details(), id] as const,
   byCustomer: (customerId: string) => [...loanKeys.all, 'byCustomer', customerId] as const,
+  closure: (id: string) => [...loanKeys.all, 'closure', id] as const,
 }
 
 // Detail always pulls the full nested context so the cache holds one
@@ -372,12 +373,16 @@ export function useApproveLoan(id: string) {
 export interface LoanCloseRequest {
   closure_type: ClosureType
   final_settlement_amount: string
+  // Required by the backend when closing brings in money (a negotiated
+  // settlement and/or closing charges).
+  payment_mode?: PaymentMethod | null
   closing_charges?: string
   charge_waived?: boolean
   waiver_reason?: string | null
   amount_written_off?: string
   refund_due_to_customer?: string
-  refund_status?: string | null
+  // True when the refund is handed over on the closure date.
+  refund_paid?: boolean
   closure_date?: string | null
   noc_issued?: boolean
   noc_reference?: string | null
@@ -392,11 +397,13 @@ export interface LoanClosureResponse {
   closing_charges: string
   charge_waived: boolean
   waiver_reason: string | null
+  payment_mode: PaymentMethod | null
   final_settlement_amount: string
   outstanding_at_closure: string
   amount_written_off: string
   refund_due_to_customer: string
-  refund_status: string | null
+  // Null while the refund is still owed.
+  refund_paid_on: string | null
   closure_date: string
   noc_issued: boolean
   noc_reference: string | null
@@ -422,8 +429,41 @@ export function useCloseLoan(id: string) {
       // terminal status (CLOSED / BAD_DEBT) is reflected.
       qc.invalidateQueries({ queryKey: loanKeys.detail(id) })
       qc.invalidateQueries({ queryKey: loanKeys.lists() })
-      qc.invalidateQueries({ queryKey: ['transactions', 'summary', id] })
+      // A negotiated settlement also records a payment against a cycle.
+      qc.invalidateQueries({ queryKey: ['transactions'] })
+      qc.invalidateQueries({ queryKey: ['dueCycles'] })
+      qc.invalidateQueries({ queryKey: ['reports'] })
       qc.invalidateQueries({ queryKey: loanKeys.byCustomer(closure.loan_id) })
+      qc.setQueryData(loanKeys.closure(id), closure)
+    },
+  })
+}
+
+// Null when the loan was closed without a closure record (migrated loans).
+export function useLoanClosure(id: string, enabled = true) {
+  return useQuery({
+    queryKey: loanKeys.closure(id),
+    queryFn: async () => {
+      const { data } = await apiClient.get<LoanClosureResponse | null>(`/loans/${id}/closure`)
+      return data
+    },
+    enabled,
+  })
+}
+
+// Records the day the refund was paid; null puts it back to "still owed".
+export function useSetRefundPaid(id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (paidOn: string | null) => {
+      const { data } = await apiClient.put<LoanClosureResponse>(`/loans/${id}/closure/refund`, {
+        paid_on: paidOn,
+      })
+      return data
+    },
+    onSuccess: (closure) => {
+      qc.setQueryData(loanKeys.closure(id), closure)
+      qc.invalidateQueries({ queryKey: ['reports'] })
     },
   })
 }

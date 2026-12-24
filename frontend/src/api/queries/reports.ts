@@ -122,7 +122,7 @@ export interface DayReportReceipt {
   hp_number: string | null
   customer_id: string
   customer_name: string
-  transaction_type: 'REGULAR' | 'DOWN_PAYMENT'
+  transaction_type: 'REGULAR' | 'DOWN_PAYMENT' | 'CLOSING_CHARGES'
   payment_mode: string
   cycle_number: number | null
   collected_by: string | null
@@ -158,6 +158,8 @@ export interface DayReportDay {
   emi_collection: string
   ta_collection: string
   down_payments: string
+  closing_charges: string
+  refunds: string
   receipts: DayReportReceipt[]
   payments: DayReportPayment[]
   entries_in: DayReportEntry[]
@@ -176,6 +178,8 @@ export interface DayReport {
   total_emi_collection: string
   total_ta_collection: string
   total_down_payments: string
+  total_closing_charges: string
+  total_refunds: string
   total_capital_in: string
   total_other_income: string
   total_expenses: string
@@ -339,6 +343,7 @@ export interface PnlReport {
   interest_received: string
   ta_income: string
   other_income: string
+  closing_charges: string
   fee_income: string
   penalty_income: string
   total_income: string
@@ -385,12 +390,15 @@ export interface BalanceSheetReport {
   capital_net: string
   interest_earned: string
   other_income: string
+  closing_charges: string
   fee_income: string
   penalty_income: string
   expenses: string
+  refund_cost: string
   bad_debt_written_off: string
+  settlement_loss: string
   retained_earnings: string
-  down_payments_received: string
+  customer_overpayments: string
   total_funded: string
   difference: string
 }
