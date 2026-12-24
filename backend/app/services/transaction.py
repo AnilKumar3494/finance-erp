@@ -492,7 +492,7 @@ def create_transaction(
         loan_id=data.loan_id,
         amount=data.amount,
         ta_amount=data.ta_amount or Decimal("0"),
-        ta_kept_by_collector=bool(data.ta_kept_by_collector),
+        ta_kept_by_collector=data.ta_kept_by_collector,
         payment_mode=data.payment_mode,
         notes=base_notes or None,
         status=TransactionStatus.PENDING,
@@ -779,10 +779,9 @@ def update_transaction(
 
     if fields.get("ta_kept_by_collector") is None:
         fields.pop("ta_kept_by_collector", None)
+        # A TA added now is the employee's unless the request says otherwise.
         if (fields.get("ta_amount") or 0) > 0 and not transaction.ta_amount:
-            raise ValueError(
-                "Say whether the TA is business money or kept by the employee"
-            )
+            fields["ta_kept_by_collector"] = True
 
     before = _txn_audit_snapshot(transaction)
     old_cycle_id = transaction.due_cycle_id

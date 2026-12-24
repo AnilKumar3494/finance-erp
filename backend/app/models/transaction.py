@@ -89,10 +89,10 @@ class Transaction(AuditBase):
     ta_amount: Mapped[Decimal] = mapped_column(
         Numeric(15, 2), nullable=False, default=Decimal("0"), server_default="0"
     )
-    # True: the collector keeps the TA, so no report counts it. False: it is the
-    # business's money, i.e. cash received and income.
+    # True (the default): the employee takes the TA, so no report counts it.
+    # False: someone marked it as business money, i.e. cash received and income.
     ta_kept_by_collector: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false")
+        Boolean, nullable=False, default=True, server_default=text("true")
     )
 
     payment_mode: Mapped[PaymentMethod] = mapped_column(

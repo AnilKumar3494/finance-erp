@@ -118,7 +118,7 @@ export function printDayReport(report: DayReport, orgName: string): void {
   EMI ${inr(report.total_emi_collection)} · TA ${inr(report.total_ta_collection)} · Down payments ${inr(report.total_down_payments)} · Closing charges ${inr(report.total_closing_charges)} · Refunds ${inr(report.total_refunds)} · Capital in ${inr(report.total_capital_in)} · Other income ${inr(report.total_other_income)} · Expenses ${inr(report.total_expenses)} · Withdrawals ${inr(report.total_capital_out)}<br/>
   Modes: Cash ${inr(report.cash)} · GPay ${inr(report.gpay)} · PhonePe ${inr(report.phonepe)} · Bank ${inr(report.bank_transfer)} · Other ${inr(report.other)}</p>
   ${report.days.length === 0 ? '<p>No activity in this period.</p>' : report.days.map(daySection).join('')}
-  <p class="sub">Position = collections + TA handed in + closing charges + capital &amp; other income − disbursements − customer refunds − expenses &amp; withdrawals. Generated ${new Date().toLocaleString()}.</p>
+  <p class="sub">Position = collections + TA marked as business money + closing charges + capital &amp; other income − disbursements − customer refunds − expenses &amp; withdrawals. Generated ${new Date().toLocaleString()}.</p>
 </body>
 </html>`
 

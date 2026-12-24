@@ -141,7 +141,7 @@ export function PnlTab() {
       ],
       note:
         'Interest earned is the flat-rate interest share of EMI collections dated in this period. ' +
-        'TA counts only when it was handed to the business. Other income and expenses come from the Capital & Expenses ledger; closing charges and any ' +
+        'TA counts only when marked as business money. Other income and expenses come from the Capital & Expenses ledger; closing charges and any ' +
         'refund beyond an overpayment come from closed finances. Capital in/out and down ' +
         'payments are balance-sheet items, not earnings.',
     })
@@ -322,8 +322,8 @@ export function PnlTab() {
 
               <Typography variant="body2" color="text.secondary">
                 Interest earned is the flat-rate interest share of EMI collections dated in this
-                period (the same rule as the Received Interest report). TA counts only when it was handed
-                to the business. Other income and expenses
+                period (the same rule as the Received Interest report). TA counts only when marked
+                as business money. Other income and expenses
                 come from entries recorded under Reports → Capital &amp; Expenses; closing charges and
                 any refund beyond an overpayment come from closed finances. Capital in/out
                 and down payments are not earnings, so they appear on the Balance Sheet instead.

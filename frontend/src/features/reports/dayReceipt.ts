@@ -22,13 +22,13 @@ export function receiptDesc(r: DayReportReceipt): string {
   const taNote =
     ta > 0
       ? r.ta_kept_by_collector
-        ? ` · TA ${fmtINR(ta)} kept by employee`
+        ? ` · TA ${fmtINR(ta)} taken by employee`
         : ` · incl. TA ${fmtINR(ta)}`
       : ''
   return `${receiptKind(r)} · ${MODE_LABELS[r.payment_mode] ?? r.payment_mode}${taNote}`
 }
 
-/** Money the business received: TA counts unless the employee kept it. */
+/** Money the business received: TA counts only when marked as business money. */
 export function receiptTotal(r: DayReportReceipt): number {
   return Number(r.amount) + (r.ta_kept_by_collector ? 0 : Number(r.ta_amount))
 }

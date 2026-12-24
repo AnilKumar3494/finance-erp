@@ -37,6 +37,9 @@ export interface TransactionResponse {
   id: string
   loan_id: string
   amount: string
+  ta_amount: string
+  // True: the employee took the TA, so no report counts it.
+  ta_kept_by_collector: boolean
   payment_mode: PaymentMethod
   notes: string | null
   status: TransactionStatus
@@ -236,7 +239,7 @@ export interface TransactionCreate {
   amount: string
   // Travelling Allowance collected with this EMI (separate income; optional).
   ta_amount?: string
-  // Required with a TA: true when the employee keeps it, false when it is
+  // Defaults to true on the server: the employee takes it. False makes it
   // business money.
   ta_kept_by_collector?: boolean
   payment_mode: PaymentMethod
@@ -257,6 +260,8 @@ function invalidateLoanLedger(qc: ReturnType<typeof useQueryClient>, loanId: str
   // Covers both the per-loan schedule (byLoan) and the cross-loan worklist.
   qc.invalidateQueries({ queryKey: dueCycleKeys.all })
   qc.invalidateQueries({ queryKey: loanKeys.detail(loanId) })
+  // Payments and their TA feed the cash book, P&L and balance sheet.
+  qc.invalidateQueries({ queryKey: ['reports'] })
 }
 
 export function useCreateTransaction(loanId: string) {
@@ -334,6 +339,8 @@ export interface TransactionUpdate {
   notes?: string | null
   due_cycle_id?: string | null
   amount?: string
+  ta_amount?: string
+  ta_kept_by_collector?: boolean
   effective_payment_date?: string
   payment_mode?: PaymentMethod
 }
