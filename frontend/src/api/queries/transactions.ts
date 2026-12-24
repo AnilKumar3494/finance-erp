@@ -236,6 +236,9 @@ export interface TransactionCreate {
   amount: string
   // Travelling Allowance collected with this EMI (separate income; optional).
   ta_amount?: string
+  // Required with a TA: true when the employee keeps it, false when it is
+  // business money.
+  ta_kept_by_collector?: boolean
   payment_mode: PaymentMethod
   // Required by the backend as of the cycle-required change — every payment
   // must land on a specific cycle to keep total_received in sync.

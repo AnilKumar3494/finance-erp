@@ -1,6 +1,7 @@
 import type { DayReport, DayReportDay, DayReportEntry } from '@/api/queries/reports'
 import { CASH_ENTRY_TYPE_LABELS } from '@/api/queries/cashEntries'
 import { fmtDate, fmtINR } from '@/lib/format'
+import { receiptDesc, receiptTotal } from './dayReceipt'
 
 const inr = (s: string) => fmtINR(Number(s))
 
@@ -21,9 +22,9 @@ function daySection(day: DayReportDay): string {
         <td>${++sno}</td>
         <td>${esc(r.customer_name)}</td>
         <td class="mono">${esc(r.hp_number ?? r.loan_number)}</td>
-        <td>${r.transaction_type === 'DOWN_PAYMENT' ? 'Down payment' : r.cycle_number != null ? `EMI · cycle #${r.cycle_number}` : 'EMI'} · ${esc(r.payment_mode)}</td>
+        <td>${esc(receiptDesc(r))}</td>
         <td>${esc(r.collected_by)}</td>
-        <td class="num pos">${inr(r.amount)}</td>
+        <td class="num pos">${fmtINR(receiptTotal(r))}</td>
         <td class="num">—</td>
       </tr>`,
     )
@@ -68,7 +69,7 @@ function daySection(day: DayReportDay): string {
         ${entryInRows}
         ${paymentRows}
         ${entryOutRows}
-        <tr class="hl"><td></td><td><b>TOTAL</b></td><td colspan="3">EMI ${inr(day.emi_collection)} · Down payments ${inr(day.down_payments)}${Number(day.closing_charges) > 0 ? ` · Closing charges ${inr(day.closing_charges)}` : ''}${Number(day.refunds) > 0 ? ` · Refunds ${inr(day.refunds)}` : ''}</td><td class="num pos"><b>${inr(day.total_receipts)}</b></td><td class="num neg"><b>${inr(day.total_payments)}</b></td></tr>
+        <tr class="hl"><td></td><td><b>TOTAL</b></td><td colspan="3">EMI ${inr(day.emi_collection)}${Number(day.ta_collection) > 0 ? ` · TA ${inr(day.ta_collection)}` : ''} · Down payments ${inr(day.down_payments)}${Number(day.closing_charges) > 0 ? ` · Closing charges ${inr(day.closing_charges)}` : ''}${Number(day.refunds) > 0 ? ` · Refunds ${inr(day.refunds)}` : ''}</td><td class="num pos"><b>${inr(day.total_receipts)}</b></td><td class="num neg"><b>${inr(day.total_payments)}</b></td></tr>
         <tr class="hl"><td></td><td><b>CLOSING POSITION</b></td><td colspan="3"></td><td class="num" colspan="2"><b>${inr(day.closing_balance)}</b></td></tr>
       </tbody>
     </table>
@@ -114,10 +115,10 @@ export function printDayReport(report: DayReport, orgName: string): void {
   <div class="org">${esc(orgName)}</div>
   <h1>${esc(title)}</h1>
   <p class="sub">Opening ${inr(report.opening_balance)} · Receipts ${inr(report.total_receipts)} · Payments ${inr(report.total_payments)} · Closing ${inr(report.closing_balance)}<br/>
-  EMI ${inr(report.total_emi_collection)} · Down payments ${inr(report.total_down_payments)} · Closing charges ${inr(report.total_closing_charges)} · Refunds ${inr(report.total_refunds)} · Capital in ${inr(report.total_capital_in)} · Other income ${inr(report.total_other_income)} · Expenses ${inr(report.total_expenses)} · Withdrawals ${inr(report.total_capital_out)}<br/>
+  EMI ${inr(report.total_emi_collection)} · TA ${inr(report.total_ta_collection)} · Down payments ${inr(report.total_down_payments)} · Closing charges ${inr(report.total_closing_charges)} · Refunds ${inr(report.total_refunds)} · Capital in ${inr(report.total_capital_in)} · Other income ${inr(report.total_other_income)} · Expenses ${inr(report.total_expenses)} · Withdrawals ${inr(report.total_capital_out)}<br/>
   Modes: Cash ${inr(report.cash)} · GPay ${inr(report.gpay)} · PhonePe ${inr(report.phonepe)} · Bank ${inr(report.bank_transfer)} · Other ${inr(report.other)}</p>
   ${report.days.length === 0 ? '<p>No activity in this period.</p>' : report.days.map(daySection).join('')}
-  <p class="sub">Position = collections + closing charges + capital &amp; other income − disbursements − customer refunds − expenses &amp; withdrawals. Generated ${new Date().toLocaleString()}.</p>
+  <p class="sub">Position = collections + TA handed in + closing charges + capital &amp; other income − disbursements − customer refunds − expenses &amp; withdrawals. Generated ${new Date().toLocaleString()}.</p>
 </body>
 </html>`
 

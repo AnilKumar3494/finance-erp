@@ -4,7 +4,17 @@ from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Numeric, String, Text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    Enum,
+    ForeignKey,
+    Numeric,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import AuditBase
@@ -78,6 +88,11 @@ class Transaction(AuditBase):
     # NOT reduce the loan balance or count as EMI collection; reports sum it apart.
     ta_amount: Mapped[Decimal] = mapped_column(
         Numeric(15, 2), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    # True: the collector keeps the TA, so no report counts it. False: it is the
+    # business's money, i.e. cash received and income.
+    ta_kept_by_collector: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
 
     payment_mode: Mapped[PaymentMethod] = mapped_column(

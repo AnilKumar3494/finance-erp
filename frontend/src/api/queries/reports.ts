@@ -128,6 +128,8 @@ export interface DayReportReceipt {
   collected_by: string | null
   amount: string
   ta_amount: string
+  // True: the employee keeps the TA, so it is in no total.
+  ta_kept_by_collector: boolean
 }
 
 export interface DayReportPayment {
@@ -358,7 +360,9 @@ export interface CollectorCollectionRow {
   role: string
   is_active: boolean
   total_amount: string
+  // All TA collected, including what the collector kept.
   ta_amount: string
+  ta_kept: string
   transaction_count: number
   cash: string
   gpay: string
@@ -372,6 +376,7 @@ export interface CollectionByCollectorReport {
   date2: string
   total_collected: string
   total_ta: string
+  total_ta_kept: string
   total_transactions: number
   results: CollectorCollectionRow[]
 }
@@ -389,6 +394,7 @@ export interface BalanceSheetReport {
   capital_out: string
   capital_net: string
   interest_earned: string
+  ta_income: string
   other_income: string
   closing_charges: string
   fee_income: string

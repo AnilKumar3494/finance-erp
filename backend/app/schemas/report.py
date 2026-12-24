@@ -165,6 +165,7 @@ class DayReportReceipt(BaseModel):
     collected_by: str | None
     amount: Decimal
     ta_amount: Decimal = Decimal("0")   # Travelling Allowance collected on this receipt
+    ta_kept_by_collector: bool = False   # then it is in no total
 
 
 class DayReportPayment(BaseModel):
@@ -401,7 +402,8 @@ class CollectorCollectionRow(BaseModel):
     role: str
     is_active: bool
     total_amount: Decimal
-    ta_amount: Decimal
+    ta_amount: Decimal   # all TA collected, including what was kept
+    ta_kept: Decimal
     transaction_count: int
     cash: Decimal
     gpay: Decimal
@@ -415,6 +417,7 @@ class CollectionByCollectorReport(BaseModel):
     date2: date_type
     total_collected: Decimal
     total_ta: Decimal
+    total_ta_kept: Decimal
     total_transactions: int
     results: list[CollectorCollectionRow]
 
@@ -450,6 +453,7 @@ class BalanceSheetReport(BaseModel):
     capital_out: Decimal
     capital_net: Decimal
     interest_earned: Decimal
+    ta_income: Decimal
     other_income: Decimal
     closing_charges: Decimal
     fee_income: Decimal = Decimal("0")

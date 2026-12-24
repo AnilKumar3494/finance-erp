@@ -88,7 +88,7 @@ export function CollectorsTab() {
               <KpiCard
                 label="TA collected"
                 value={inr(report.total_ta)}
-                hint="Travelling allowance, on top of EMIs"
+                hint={`On top of EMIs · ${inr(report.total_ta_kept)} kept by employees`}
               />
               <KpiCard label="Collectors active" value={String(report.results.length)} />
             </Box>
@@ -109,6 +109,7 @@ export function CollectorsTab() {
                         <TableCell align="right" sx={{ fontWeight: 700 }}>Receipts</TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700 }}>Collected</TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700 }}>TA</TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700 }}>TA kept</TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700 }}>Cash</TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700 }}>GPay</TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700 }}>PhonePe</TableCell>
@@ -131,6 +132,7 @@ export function CollectorsTab() {
                             {inr(r.total_amount)}
                           </TableCell>
                           <TableCell align="right">{inr(r.ta_amount)}</TableCell>
+                          <TableCell align="right">{inr(r.ta_kept)}</TableCell>
                           <TableCell align="right">{inr(r.cash)}</TableCell>
                           <TableCell align="right">{inr(r.gpay)}</TableCell>
                           <TableCell align="right">{inr(r.phonepe)}</TableCell>
@@ -147,6 +149,9 @@ export function CollectorsTab() {
                         </TableCell>
                         <TableCell align="right" sx={{ fontWeight: 700 }}>
                           {inr(report.total_ta)}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700 }}>
+                          {inr(report.total_ta_kept)}
                         </TableCell>
                         <TableCell colSpan={4} />
                       </TableRow>
